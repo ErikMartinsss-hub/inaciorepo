@@ -1,20 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Component } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-
-const WHATSAPP_NUMBER = '5521990257367'
-const WHATSAPP_DISPLAY = '(21) 99025-7367'
-const WHATSAPP_MESSAGE = 'Olá! Preciso de ajuda com uma bomba.'
-const WHATSAPP_URL = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(WHATSAPP_MESSAGE)}`
-
-const whatsappLink = (texto = WHATSAPP_MESSAGE) => `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(texto)}`
-
-type WorkPhoto = { id: number; url: string; thumb: string; alt: string; position: number }
-type Work = { id: number; title: string; service: string; description: string; workDate: string | null; location: string | null; published: boolean; photos: WorkPhoto[] }
-type Album = { titulo: string; subtitulo: string; photos: WorkPhoto[] }
-type AdminUser = { id: number; name: string; email: string; role: string }
-type Message = { id: number; name: string; phone: string; service: string; city: string; details: string; status: 'novo' | 'lido' | 'respondido'; createdAt: string }
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { credentials: 'include', ...init })
@@ -23,7 +10,148 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return result as T
 }
 
+/* ---------- configurações do site ---------- */
+
+export type SiteConfig = {
+  logo: string
+  corDestaque: string
+  corFundo: string
+  corDourado: string
+  whatsapp: string
+  telefone: string
+  email: string
+  regiao: string
+  updatedAt?: string | null
+}
+
+const SITE_PADRAO: SiteConfig = {
+  logo: '/marca-icone.webp',
+  corDestaque: '#43c9b8',
+  corFundo: '#061321',
+  corDourado: '#e8b45c',
+  whatsapp: '5521990257367',
+  telefone: '5521990257367',
+  email: '',
+  regiao: 'São João de Meriti — RJ',
+}
+
+const MENSAGEM_WHATSAPP = 'Olá! Preciso de ajuda com uma bomba.'
+
+const SiteContext = createContext<{ site: SiteConfig; setSite: (atualizacoes: Partial<SiteConfig>) => void; carregado: boolean }>({
+  site: SITE_PADRAO,
+  setSite: () => undefined,
+  carregado: false,
+})
+
+const useSite = () => useContext(SiteContext).site
+const useSiteContext = () => useContext(SiteContext)
+
+function linkWhatsApp(site: SiteConfig, texto = MENSAGEM_WHATSAPP) {
+  return `https://wa.me/${site.whatsapp}?text=${encodeURIComponent(texto)}`
+}
+
+function formatarTelefone(valor: string) {
+  let digitos = valor.replace(/\D/g, '').replace(/^0+/, '')
+  if (digitos.startsWith('55') && (digitos.length === 12 || digitos.length === 13)) digitos = digitos.slice(2)
+  if (digitos.length === 11) return `(${digitos.slice(0, 2)}) ${digitos.slice(2, 7)}-${digitos.slice(7)}`
+  if (digitos.length === 10) return `(${digitos.slice(0, 2)}) ${digitos.slice(2, 6)}-${digitos.slice(6)}`
+  return valor
+}
+
+function hexParaRgb(hex: string): [number, number, number] {
+  const limpo = /^[0-9a-f]{6}$/i.test(hex) ? hex : '43c9b8'
+  const valor = parseInt(limpo, 16)
+  return [(valor >> 16) & 255, (valor >> 8) & 255, valor & 255]
+}
+
+function rgbParaHex(rgb: [number, number, number]): string {
+  const paraHex = (valor: number) => valor.toString(16).padStart(2, '0')
+  return `#${paraHex(rgb[0])}${paraHex(rgb[1])}${paraHex(rgb[2])}`.toLowerCase()
+}
+
+function misturar(hexA: string, hexB: string, peso: number): string {
+  const a = hexParaRgb(hexA)
+  const b = hexParaRgb(hexB)
+  const canal = (indice: number) => Math.round(a[indice] * (1 - peso) + b[indice] * peso)
+  return rgbParaHex([canal(0), canal(1), canal(2)])
+}
+
+function luminancia(hex: string) {
+  const rgb = hexParaRgb(hex)
+  const linear = rgb.map((valor) => {
+    const normalizado = valor / 255
+    return normalizado <= 0.03928 ? normalizado / 12.92 : ((normalizado + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+}
+
+function aplicarTema(site: SiteConfig) {
+  const raiz = document.documentElement
+  const fundo = site.corFundo
+  const fundo2 = misturar(fundo, '#ffffff', 0.06)
+  const fundoEscuro = misturar(fundo, '#000000', 0.28)
+  const painel = misturar(fundo, '#ffffff', 0.05)
+  const destaque = site.corDestaque
+  const ouro = site.corDourado
+  const fundoRgb = hexParaRgb(fundo)
+  const fundo2Rgb = hexParaRgb(fundo2)
+  const fundoEscuroRgb = hexParaRgb(fundoEscuro)
+  const painelRgb = hexParaRgb(painel)
+  const destaqueRgb = hexParaRgb(destaque)
+  const ouroRgb = hexParaRgb(ouro)
+
+  raiz.style.setProperty('--fundo', fundo)
+  raiz.style.setProperty('--fundo-rgb', `${fundoRgb[0]} ${fundoRgb[1]} ${fundoRgb[2]}`)
+  raiz.style.setProperty('--fundo-2', fundo2)
+  raiz.style.setProperty('--fundo-2-rgb', `${fundo2Rgb[0]} ${fundo2Rgb[1]} ${fundo2Rgb[2]}`)
+  raiz.style.setProperty('--fundo-escuro', fundoEscuro)
+  raiz.style.setProperty('--fundo-escuro-rgb', `${fundoEscuroRgb[0]} ${fundoEscuroRgb[1]} ${fundoEscuroRgb[2]}`)
+  raiz.style.setProperty('--acento', destaque)
+  raiz.style.setProperty('--acento-rgb', `${destaqueRgb[0]} ${destaqueRgb[1]} ${destaqueRgb[2]}`)
+  raiz.style.setProperty('--acento-forte', misturar(destaque, '#000000', 0.12))
+  raiz.style.setProperty('--acento-hover', misturar(destaque, '#ffffff', 0.16))
+  raiz.style.setProperty('--acento-claro', misturar(destaque, '#ffffff', 0.42))
+  raiz.style.setProperty('--acento-texto', luminancia(destaque) > 0.5 ? '#03211d' : '#f4fffd')
+  raiz.style.setProperty('--ouro', ouro)
+  raiz.style.setProperty('--ouro-rgb', `${ouroRgb[0]} ${ouroRgb[1]} ${ouroRgb[2]}`)
+  raiz.style.setProperty('--painel-rgb', `${painelRgb[0]} ${painelRgb[1]} ${painelRgb[2]}`)
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', fundo)
+}
+
+function SiteProvider({ children }: { children: ReactNode }) {
+  const [site, setSiteState] = useState<SiteConfig>(SITE_PADRAO)
+  const [carregado, setCarregado] = useState(false)
+
+  useEffect(() => {
+    let ativo = true
+    api<{ settings: SiteConfig }>('/api/site')
+      .then((resultado) => {
+        if (!ativo) return
+        const servidos = resultado?.settings
+        if (servidos) setSiteState({ ...SITE_PADRAO, ...servidos })
+      })
+      .catch(() => undefined)
+      .finally(() => { if (ativo) setCarregado(true) })
+    return () => { ativo = false }
+  }, [])
+
+  useEffect(() => { aplicarTema(site) }, [site])
+
+  const setSite = useCallback((atualizacoes: Partial<SiteConfig>) => {
+    setSiteState((anterior) => ({ ...anterior, ...atualizacoes }))
+  }, [])
+
+  const valor = useMemo(() => ({ site, setSite, carregado }), [site, setSite, carregado])
+  return <SiteContext.Provider value={valor}>{children}</SiteContext.Provider>
+}
+
 /* ---------- utilidades ---------- */
+
+type WorkPhoto = { id: number; url: string; thumb: string; alt: string; position: number }
+type Work = { id: number; title: string; service: string; description: string; workDate: string | null; location: string | null; published: boolean; photos: WorkPhoto[] }
+type Album = { titulo: string; subtitulo: string; photos: WorkPhoto[] }
+type AdminUser = { id: number; name: string; email: string; role: string }
+type Message = { id: number; name: string; phone: string; service: string; city: string; details: string; status: 'novo' | 'lido' | 'respondido'; createdAt: string }
 
 function useMedia(query: string) {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
@@ -82,7 +210,7 @@ function telefoneWhatsApp(telefone: string) {
 
 /* ---------- ícones ---------- */
 
-type IconeNome = 'manutencao' | 'instalacao' | 'venda' | 'projeto' | 'plantao' | 'pecas' | 'local' | 'telefone' | 'seta' | 'mais' | 'fechar' | 'enviar' | 'check' | 'menu' | 'camera' | 'voltar' | 'zoom' | 'shopping' | 'hospital' | 'academia' | 'condominio' | 'industria'
+type IconeNome = 'manutencao' | 'instalacao' | 'venda' | 'projeto' | 'plantao' | 'pecas' | 'local' | 'telefone' | 'email' | 'seta' | 'mais' | 'fechar' | 'enviar' | 'check' | 'menu' | 'camera' | 'voltar' | 'zoom' | 'shopping' | 'hospital' | 'academia' | 'condominio' | 'industria'
 
 const ICONES: Record<IconeNome, ReactNode> = {
   manutencao: <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.1-3.1a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9l-3.1 3.1Z" />,
@@ -93,6 +221,7 @@ const ICONES: Record<IconeNome, ReactNode> = {
   pecas: <><path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6l-7-3Z" /><path d="m9 12 2 2 4-4" /></>,
   local: <><path d="M12 21s7-5.1 7-11a7 7 0 1 0-14 0c0 5.9 7 11 7 11Z" /><circle cx="12" cy="10" r="2.5" /></>,
   telefone: <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L8 9.6a16 16 0 0 0 6 6l1.2-1.2a2 2 0 0 1 2.1-.5c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2Z" />,
+  email: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
   seta: <><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></>,
   mais: <><path d="M12 5v14" /><path d="M5 12h14" /></>,
   fechar: <><path d="m6 6 12 12" /><path d="M18 6 6 18" /></>,
@@ -178,6 +307,7 @@ const MOMENTOS: Momento[] = [
 function Abertura() {
   const reduzido = useReducedMotion()
   const celular = useMedia('(max-width: 760px)')
+  const site = useSite()
   const [progresso, setProgresso] = useState(0)
   const [videoPronto, setVideoPronto] = useState(false)
   const secaoRef = useRef<HTMLElement>(null)
@@ -272,7 +402,7 @@ function Abertura() {
           </div>
           <div className="hero-rodape">
             <div className="hero-acoes">
-              <Botao href={WHATSAPP_URL} target="_blank" rel="noopener" className="botao--whats">
+              <Botao href={linkWhatsApp(site)} target="_blank" rel="noopener" className="botao--whats">
                 <IconeWhatsApp /> Chamar no WhatsApp
               </Botao>
               <a className="hero-link" href="#servicos">Ver serviços <Icone nome="seta" /></a>
@@ -290,6 +420,7 @@ function Abertura() {
 function Topo() {
   const [solido, setSolido] = useState(false)
   const [menuAberto, setMenuAberto] = useState(false)
+  const site = useSite()
   const topoRef = useRef<HTMLElement>(null)
   const botaoRef = useRef<HTMLButtonElement>(null)
 
@@ -333,7 +464,7 @@ function Topo() {
   return (
     <header ref={topoRef} className={`topo ${solido || menuAberto ? 'topo--solido' : ''}`}>
       <a href="/" className="marca" aria-label="Inácio Bombas — início">
-        <img src="/marca-icone.webp" alt="" width="42" height="42" className="marca-icone" />
+        <img src={site.logo} alt="" width="42" height="42" className="marca-icone" />
         <span className="marca-texto">
           <span className="marca-nome">Inácio Bombas</span>
           <span className="marca-sub">Manutenção e instalação</span>
@@ -351,7 +482,7 @@ function Topo() {
         <a href="#obras" onClick={fechar}>Obras</a>
         <a href="#localizacao" onClick={fechar}>Onde estamos</a>
         <Link className="menu-login" to="/login" onClick={fechar} aria-label="Entrar no painel administrativo">Login</Link>
-        <a className="botao botao--pequeno" href={WHATSAPP_URL} target="_blank" rel="noopener" onClick={fechar}>WhatsApp</a>
+        <a className="botao botao--pequeno" href={linkWhatsApp(site)} target="_blank" rel="noopener" onClick={fechar}>WhatsApp</a>
       </nav>
     </header>
   )
@@ -369,6 +500,7 @@ const SERVICOS: Array<{ icone: IconeNome; titulo: string; texto: string }> = [
 ]
 
 function Servicos() {
+  const site = useSite()
   return (
     <Secao id="servicos" rotulo="servicos-titulo">
       <div className="secao-topo">
@@ -387,7 +519,7 @@ function Servicos() {
       </div>
       <div className="secao-acao">
         <p>Não sabe qual é o problema? Mande uma foto da bomba no WhatsApp.</p>
-        <Botao href={whatsappLink('Olá! Pode me ajudar a identificar o problema da minha bomba?')} target="_blank" rel="noopener">Pedir avaliação</Botao>
+        <Botao href={linkWhatsApp(site, 'Olá! Pode me ajudar a identificar o problema da minha bomba?')} target="_blank" rel="noopener">Pedir avaliação</Botao>
       </div>
     </Secao>
   )
@@ -424,6 +556,7 @@ const SEGMENTOS: Array<{ icone: IconeNome; titulo: string; texto: string }> = [
 ]
 
 function Segmentos() {
+  const site = useSite()
   return (
     <Secao id="segmentos" rotulo="segmentos-titulo">
       <div className="secao-topo">
@@ -436,7 +569,7 @@ function Segmentos() {
             <span className="segmento-icone"><Icone nome={segmento.icone} /></span>
             <h3>{segmento.titulo}</h3>
             <p>{segmento.texto}</p>
-            <a className="segmento-link" href={whatsappLink(`Olá! Quero saber mais sobre atendimento para ${segmento.titulo}.`)} target="_blank" rel="noopener">
+            <a className="segmento-link" href={linkWhatsApp(site, `Olá! Quero saber mais sobre atendimento para ${segmento.titulo}.`)} target="_blank" rel="noopener">
               Saiba mais sobre este serviço <Icone nome="seta" />
             </a>
           </Revelar>
@@ -449,6 +582,7 @@ function Segmentos() {
 /* ---------- sobre ---------- */
 
 function Sobre() {
+  const site = useSite()
   return (
     <Secao id="sobre" className="secao--alt" rotulo="sobre-titulo">
       <div className="sobre">
@@ -461,7 +595,7 @@ function Sobre() {
             <li><Icone nome="check" /> Manutenção, instalação e venda</li>
             <li><Icone nome="check" /> Peças e serviços com garantia</li>
           </ul>
-          <Botao href={WHATSAPP_URL} target="_blank" rel="noopener">Falar com a equipe</Botao>
+          <Botao href={linkWhatsApp(site)} target="_blank" rel="noopener">Falar com a equipe</Botao>
         </div>
         <Revelar className="marca-painel">
           <img src="/og.jpg" alt="Logo Inácio Bombas — manutenção e instalações" width="1200" height="630" loading="lazy" />
@@ -505,6 +639,7 @@ function Processo() {
 /* ---------- obras ---------- */
 
 function Obras() {
+  const site = useSite()
   const [obras, setObras] = useState<Work[] | null>(null)
   const [fotos, setFotos] = useState<WorkPhoto[] | null>(null)
   const [falhou, setFalhou] = useState(false)
@@ -590,7 +725,7 @@ function Obras() {
           <span className="obras-vazio-icone"><Icone nome="camera" /></span>
           <h3>{falhou ? 'Não foi possível carregar as obras agora' : 'As fotos dos últimos serviços estão sendo organizadas'}</h3>
           <p>{falhou ? 'Você pode falar com a equipe pelo WhatsApp para ver serviços parecidos.' : 'Enquanto isso, peça referências e fotos de serviços parecidos pelo WhatsApp.'}</p>
-          <Botao href={whatsappLink('Olá! Gostaria de ver fotos de serviços de bomba já realizados.')} target="_blank" rel="noopener">Pedir referências</Botao>
+          <Botao href={linkWhatsApp(site, 'Olá! Gostaria de ver fotos de serviços de bomba já realizados.')} target="_blank" rel="noopener">Pedir referências</Botao>
         </Revelar>
       )}
 
@@ -672,6 +807,7 @@ function Obras() {
 /* ---------- localização ---------- */
 
 function Localizacao() {
+  const site = useSite()
   return (
     <Secao id="localizacao" rotulo="localizacao-titulo">
       <div className="localizacao">
@@ -679,7 +815,7 @@ function Localizacao() {
           <Sobrescrito>Onde estamos</Sobrescrito>
           <h2 id="localizacao-titulo">São João de Meriti e região</h2>
           <p>A base fica em São João de Meriti, na Baixada Fluminense. O deslocamento é combinado junto com o orçamento, antes da visita.</p>
-          <Botao href={whatsappLink('Olá! Queria saber se vocês atendem no meu endereço.')} target="_blank" rel="noopener">Consultar atendimento</Botao>
+          <Botao href={linkWhatsApp(site, 'Olá! Queria saber se vocês atendem no meu endereço.')} target="_blank" rel="noopener">Consultar atendimento</Botao>
         </div>
         <Revelar className="localizacao-cartao">
           <span className="localizacao-icone"><Icone nome="local" /></span>
@@ -695,6 +831,7 @@ function Localizacao() {
 /* ---------- contato ---------- */
 
 function Contato() {
+  const site = useSite()
   const [status, setStatus] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(null)
   const [erros, setErros] = useState<Record<string, string>>({})
   const [enviando, setEnviando] = useState(false)
@@ -742,17 +879,23 @@ function Contato() {
           <h2 id="contato-titulo">Conte o que está acontecendo</h2>
           <p>Preencha os campos ou chame direto no WhatsApp. O retorno é feito pelo mesmo número que você informar.</p>
           <div className="canais">
-            <a className="canal" href={WHATSAPP_URL} target="_blank" rel="noopener">
+            <a className="canal" href={linkWhatsApp(site)} target="_blank" rel="noopener">
               <span className="canal-icone canal-icone--whats"><IconeWhatsApp /></span>
-              <span><strong>WhatsApp</strong><small>{WHATSAPP_DISPLAY}</small></span>
+              <span><strong>WhatsApp</strong><small>{formatarTelefone(site.whatsapp)}</small></span>
             </a>
-            <a className="canal" href="tel:+5521990257367">
+            <a className="canal" href={`tel:+${site.telefone}`}>
               <span className="canal-icone"><Icone nome="telefone" /></span>
-              <span><strong>Telefone</strong><small>{WHATSAPP_DISPLAY}</small></span>
+              <span><strong>Telefone</strong><small>{formatarTelefone(site.telefone)}</small></span>
             </a>
+            {site.email && (
+              <a className="canal" href={`mailto:${site.email}`}>
+                <span className="canal-icone"><Icone nome="email" /></span>
+                <span><strong>E-mail</strong><small>{site.email}</small></span>
+              </a>
+            )}
             <div className="canal">
               <span className="canal-icone"><Icone nome="local" /></span>
-              <span><strong>São João de Meriti — RJ</strong><small>Atendimento residencial, comercial e industrial</small></span>
+              <span><strong>{site.regiao}</strong><small>Atendimento residencial, comercial e industrial</small></span>
             </div>
           </div>
         </div>
@@ -808,6 +951,7 @@ function Contato() {
 /* ---------- rodapé ---------- */
 
 function Rodape() {
+  const site = useSite()
   return (
     <footer className="rodape">
       <div className="container">
@@ -828,9 +972,10 @@ function Rodape() {
           </nav>
           <div className="rodape-col">
             <strong>Contato</strong>
-            <a href={WHATSAPP_URL} target="_blank" rel="noopener">WhatsApp {WHATSAPP_DISPLAY}</a>
-            <a href="tel:+5521990257367">Ligar agora</a>
-            <span>São João de Meriti — RJ</span>
+            <a href={linkWhatsApp(site)} target="_blank" rel="noopener">WhatsApp {formatarTelefone(site.whatsapp)}</a>
+            <a href={`tel:+${site.telefone}`}>Ligar agora</a>
+            {site.email && <a href={`mailto:${site.email}`}>{site.email}</a>}
+            <span>{site.regiao}</span>
           </div>
         </div>
         <div className="rodape-base">
@@ -843,6 +988,7 @@ function Rodape() {
 }
 
 function WhatsAppFlutuante() {
+  const site = useSite()
   const [visivel, setVisivel] = useState(false)
 
   useEffect(() => {
@@ -863,7 +1009,7 @@ function WhatsAppFlutuante() {
   return (
     <a
       className={`whats-flutuante ${visivel ? 'whats-flutuante--visivel' : ''}`}
-      href={WHATSAPP_URL}
+      href={linkWhatsApp(site)}
       target="_blank"
       rel="noopener"
       aria-label="Falar no WhatsApp"
@@ -900,6 +1046,7 @@ function Publico() {
 
 function AdminLayout() {
   const [usuario, setUsuario] = useState<AdminUser | null>(null)
+  const site = useSite()
   const [carregando, setCarregando] = useState(true)
   const navigate = useNavigate()
   const location = useLocation()
@@ -926,12 +1073,13 @@ function AdminLayout() {
     <div className="admin">
       <header className="admin-topo">
         <Link to="/admin/obras" className="marca">
-          <img src="/marca-icone.webp" alt="" width="36" height="36" className="marca-icone" />
+          <img src={site.logo} alt="" width="36" height="36" className="marca-icone" />
           <span className="marca-texto"><span className="marca-nome">Painel Inácio</span><span className="marca-sub">Administração</span></span>
         </Link>
         <nav className="admin-menu" aria-label="Navegação do painel">
           <Link className={location.pathname.startsWith('/admin/obras') ? 'ativo' : ''} to="/admin/obras">Obras</Link>
           <Link className={location.pathname.startsWith('/admin/mensagens') ? 'ativo' : ''} to="/admin/mensagens">Mensagens</Link>
+          <Link className={location.pathname.startsWith('/admin/site') ? 'ativo' : ''} to="/admin/site">Site</Link>
           <Link className={location.pathname.startsWith('/admin/seguranca') ? 'ativo' : ''} to="/admin/seguranca">Segurança</Link>
           <a href="/" target="_blank" rel="noopener">Ver site</a>
         </nav>
@@ -1345,6 +1493,7 @@ function AdminMensagens() {
 }
 
 function Login() {
+  const site = useSite()
   const [email, setEmail] = useState('')
   const [senha, setSenha] = useState('')
   const [erro, setErro] = useState('')
@@ -1376,7 +1525,7 @@ function Login() {
     <div className="admin-login">
       <div className="admin-login-caixa">
         <Link to="/" className="admin-login-marca">
-          <img src="/marca-icone.webp" alt="" width="52" height="52" />
+          <img src={site.logo} alt="" width="52" height="52" />
           <span>Inácio Bombas</span>
         </Link>
         <h1>Painel de administração</h1>
@@ -1405,6 +1554,230 @@ function NaoEncontrada() {
       <h1>Página não encontrada</h1>
       <p>O endereço acessado não existe.</p>
       <Link className="botao" to="/">Voltar ao site</Link>
+    </div>
+  )
+}
+
+/* ---------- configurações do site ---------- */
+
+type CamposSite = {
+  corDestaque: string
+  corFundo: string
+  corDourado: string
+  whatsapp: string
+  telefone: string
+  email: string
+  regiao: string
+}
+
+function camposDe(site: SiteConfig): CamposSite {
+  return {
+    corDestaque: site.corDestaque,
+    corFundo: site.corFundo,
+    corDourado: site.corDourado,
+    whatsapp: site.whatsapp,
+    telefone: site.telefone,
+    email: site.email,
+    regiao: site.regiao,
+  }
+}
+
+function CorCampo({ rotulo, valor, onMudar }: { rotulo: string; valor: string; onMudar: (valor: string) => void }) {
+  return (
+    <div className="cor-campo">
+      <span>{rotulo}</span>
+      <span className="cor-controle">
+        <input type="color" value={valor} onChange={(event) => onMudar(event.target.value)} aria-label={rotulo} />
+        <input type="text" value={valor} maxLength={7} onChange={(event) => onMudar(event.target.value)} aria-label={`Código da cor ${rotulo}`} />
+      </span>
+    </div>
+  )
+}
+
+function AdminSite() {
+  const { site, setSite, carregado } = useSiteContext()
+  const [campos, setCampos] = useState<CamposSite | null>(null)
+  const [erro, setErro] = useState('')
+  const [ok, setOk] = useState('')
+  const [salvando, setSalvando] = useState(false)
+  const [enviandoLogo, setEnviandoLogo] = useState(false)
+  const [logoErro, setLogoErro] = useState('')
+  const inputLogo = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (carregado && campos === null) setCampos(camposDe(site))
+  }, [carregado, campos, site])
+
+  if (!carregado || !campos) {
+    return (
+      <div className="admin-pagina">
+        <p className="admin-vazio">Carregando configurações…</p>
+      </div>
+    )
+  }
+
+  const atualizar = (campo: keyof CamposSite, valor: string) => setCampos((atual) => (atual ? { ...atual, [campo]: valor } : atual))
+
+  async function salvar(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (salvando) return
+    setErro('')
+    setOk('')
+    const body = {
+      corDestaque: campos?.corDestaque,
+      corFundo: campos?.corFundo,
+      corDourado: campos?.corDourado,
+      whatsapp: campos?.whatsapp,
+      telefone: campos?.telefone,
+      email: campos?.email,
+      regiao: campos?.regiao,
+    }
+    setSalvando(true)
+    try {
+      const resultado = await api<{ settings: SiteConfig }>('/api/admin/site', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      setSite({ ...resultado.settings })
+      setCampos(camposDe(resultado.settings))
+      setOk('Configurações salvas. Cores, contatos e logo já aparecem no site.')
+    } catch (falha) {
+      setErro(falha instanceof Error ? falha.message : 'Não foi possível salvar.')
+    } finally {
+      setSalvando(false)
+    }
+  }
+
+  async function enviarLogo() {
+    const arquivo = inputLogo.current?.files?.[0]
+    if (!arquivo) {
+      setLogoErro('Selecione uma imagem para o logo.')
+      return
+    }
+    setEnviandoLogo(true)
+    setLogoErro('')
+    setOk('')
+    try {
+      const preparada = await reduzirFoto(arquivo)
+      const dados = new FormData()
+      dados.append('logo', preparada)
+      const resultado = await api<{ settings: SiteConfig }>('/api/admin/site/logo', { method: 'POST', body: dados })
+      setSite({ ...resultado.settings })
+      setOk('Logo atualizado.')
+    } catch (falha) {
+      setLogoErro(falha instanceof Error ? falha.message : 'Não foi possível enviar o logo.')
+    } finally {
+      setEnviandoLogo(false)
+    }
+  }
+
+  async function resetarLogo() {
+    setEnviandoLogo(true)
+    setLogoErro('')
+    setOk('')
+    try {
+      const resultado = await api<{ settings: SiteConfig }>('/api/admin/site/logo', { method: 'DELETE' })
+      setSite({ ...resultado.settings })
+      setOk('Logo restaurado para o padrão.')
+    } catch (falha) {
+      setLogoErro(falha instanceof Error ? falha.message : 'Não foi possível restaurar o logo.')
+    } finally {
+      setEnviandoLogo(false)
+    }
+  }
+
+  async function restaurarPadrao() {
+    setSalvando(true)
+    setErro('')
+    setOk('')
+    const body = {
+      corDestaque: SITE_PADRAO.corDestaque,
+      corFundo: SITE_PADRAO.corFundo,
+      corDourado: SITE_PADRAO.corDourado,
+      whatsapp: SITE_PADRAO.whatsapp,
+      telefone: SITE_PADRAO.telefone,
+      email: '',
+      regiao: SITE_PADRAO.regiao,
+    }
+    try {
+      const resultado = await api<{ settings: SiteConfig }>('/api/admin/site', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      setSite({ ...resultado.settings })
+      setCampos(camposDe(resultado.settings))
+      setOk('Configurações restauradas para o padrão.')
+    } catch (falha) {
+      setErro(falha instanceof Error ? falha.message : 'Não foi possível restaurar as configurações.')
+    } finally {
+      setSalvando(false)
+    }
+  }
+
+  return (
+    <div className="admin-pagina">
+      <div className="admin-cabecalho">
+        <div>
+          <Sobrescrito>Painel</Sobrescrito>
+          <h1>Site</h1>
+          <p className="admin-resumo">Aparência, cores, logo e contatos</p>
+        </div>
+      </div>
+
+      {erro && <p className="admin-erro" role="alert">{erro}</p>}
+      {ok && <p className="form-status form-status--ok" role="status">{ok}</p>}
+
+      <form className="admin-form painel" onSubmit={salvar}>
+        <section className="admin-site-secao">
+          <h2>Cores do site</h2>
+          <p>O fundo fica sempre escuro para manter a leitura; as outras cores são de destaque e detalhe.</p>
+          <div className="admin-site-grade">
+            <CorCampo rotulo="Cor de destaque" valor={campos.corDestaque} onMudar={(valor) => atualizar('corDestaque', valor)} />
+            <CorCampo rotulo="Cor de fundo" valor={campos.corFundo} onMudar={(valor) => atualizar('corFundo', valor)} />
+            <CorCampo rotulo="Cor de detalhe" valor={campos.corDourado} onMudar={(valor) => atualizar('corDourado', valor)} />
+          </div>
+        </section>
+
+        <section className="admin-site-secao">
+          <h2>Contatos</h2>
+          <p>WhatsApp, telefone, e-mail comercial e região que aparecem no site.</p>
+          <div className="campo campo--inteiro">
+            <label htmlFor="site-whatsapp">WhatsApp</label>
+            <input id="site-whatsapp" type="tel" inputMode="tel" value={campos.whatsapp} maxLength={14} onChange={(event) => atualizar('whatsapp', event.target.value)} />
+          </div>
+          <div className="campo campo--inteiro">
+            <label htmlFor="site-telefone">Telefone</label>
+            <input id="site-telefone" type="tel" inputMode="tel" value={campos.telefone} maxLength={14} onChange={(event) => atualizar('telefone', event.target.value)} />
+            <p className="nota">Deixe em branco para usar o mesmo número do WhatsApp.</p>
+          </div>
+          <div className="campo campo--inteiro">
+            <label htmlFor="site-email">E-mail comercial</label>
+            <input id="site-email" type="email" value={campos.email} maxLength={160} onChange={(event) => atualizar('email', event.target.value)} placeholder="comercial@exemplo.com.br" />
+          </div>
+          <div className="campo campo--inteiro">
+            <label htmlFor="site-regiao">Região</label>
+            <input id="site-regiao" value={campos.regiao} maxLength={120} onChange={(event) => atualizar('regiao', event.target.value)} />
+          </div>
+        </section>
+
+        <section className="admin-site-secao">
+          <h2>Logo</h2>
+          <p>O logo usado no cabeçalho, no rodapé e na tela de login.</p>
+          <div className="admin-logo-grid">
+            <div className="logo-site-preview"><img src={site.logo} alt="Logo atual" /></div>
+            <div className="admin-site-formulario">
+              <div className="campo">
+                <label htmlFor="logo">Enviar novo logo</label>
+                <input id="logo" ref={inputLogo} type="file" accept="image/png,image/jpeg,image/webp,image/avif,image/svg+xml,image/tiff,image/heif" />
+              </div>
+              <div className="admin-form-acoes">
+                <button type="button" className="botao" disabled={enviandoLogo} onClick={enviarLogo}>Enviar logo</button>
+                <button type="button" className="botao botao--secundario" disabled={enviandoLogo} onClick={resetarLogo}>Usar logo padrão</button>
+              </div>
+            </div>
+          </div>
+          {logoErro && <p className="form-status form-status--erro" role="alert">{logoErro}</p>}
+        </section>
+
+        <div className="admin-form-acoes">
+          <Botao type="submit" disabled={salvando}>{salvando ? 'Salvando…' : 'Salvar configurações'}</Botao>
+          <button type="button" className="botao botao--secundario" disabled={salvando} onClick={restaurarPadrao}>Restaurar padrões</button>
+        </div>
+      </form>
     </div>
   )
 }
@@ -1494,7 +1867,11 @@ class LimiteDeErro extends Component<{ children: ReactNode }, { falhou: boolean 
           <p>Tente recarregar. Se continuar, fale com a equipe pelo WhatsApp.</p>
           <div className="erro-pagina-acoes">
             <button type="button" className="botao" onClick={() => window.location.reload()}>Recarregar</button>
-            <a className="botao botao--secundario" href={WHATSAPP_URL} target="_blank" rel="noopener">WhatsApp</a>
+            <SiteContext.Consumer>
+              {({ site }) => (
+                <a className="botao botao--secundario" href={linkWhatsApp(site)} target="_blank" rel="noopener">WhatsApp</a>
+              )}
+            </SiteContext.Consumer>
           </div>
         </div>
       )
@@ -1514,7 +1891,8 @@ function RotaRolar() {
 function App() {
   return (
     <LimiteDeErro>
-      <BrowserRouter>
+      <SiteProvider>
+        <BrowserRouter>
         <RotaRolar />
         <Routes>
           <Route path="/" element={<Publico />} />
@@ -1523,11 +1901,13 @@ function App() {
             <Route index element={<Navigate to="obras" replace />} />
             <Route path="obras" element={<AdminObras />} />
             <Route path="mensagens" element={<AdminMensagens />} />
+            <Route path="site" element={<AdminSite />} />
             <Route path="seguranca" element={<AdminSenha />} />
           </Route>
           <Route path="*" element={<NaoEncontrada />} />
         </Routes>
-      </BrowserRouter>
+        </BrowserRouter>
+      </SiteProvider>
     </LimiteDeErro>
   )
 }

@@ -69,6 +69,11 @@ const ESQUEMA = [
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+  `CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   'CREATE INDEX IF NOT EXISTS idx_photos_work ON photos(work_id)',
   'CREATE INDEX IF NOT EXISTS idx_works_published ON works(published, work_date)',
   'CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status, created_at)',
@@ -97,6 +102,39 @@ const rodar = async (sql, args = []) => {
 
 // Fotos antigas guardam só o nome do arquivo; as novas (Blob) guardam a URL completa.
 export const urlFoto = (ref) => (/^https?:\/\//i.test(ref) ? ref : `/uploads/${ref}`)
+
+// Configurações editáveis do site. O objeto completo fica em uma única linha
+// (id = 1) como JSON, então novos campos não exigem migração de esquema.
+export const SITE_PADRAO = Object.freeze({
+  logo: '/marca-icone.webp',
+  corDestaque: '#43c9b8',
+  corFundo: '#061321',
+  corDourado: '#e8b45c',
+  whatsapp: '5521990257367',
+  telefone: '5521990257367',
+  email: '',
+  regiao: 'São João de Meriti — RJ',
+})
+
+export async function getSiteSettings() {
+  const row = await um('SELECT data, updated_at FROM settings WHERE id = 1')
+  let salvos = {}
+  if (row?.data) {
+    try { salvos = JSON.parse(row.data) } catch { /* JSON inválido: usa o padrão */ }
+  }
+  return { ...SITE_PADRAO, ...salvos, updatedAt: row?.updated_at ?? null }
+}
+
+export async function saveSiteSettings(settings) {
+  const data = { ...settings }
+  delete data.updatedAt
+  await rodar(
+    `INSERT INTO settings (id, data, updated_at) VALUES (1, ?, datetime('now'))
+     ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = datetime('now')`,
+    [JSON.stringify(data)]
+  )
+  return getSiteSettings()
+}
 
 export const userCount = async () => Number((await um('SELECT COUNT(*) AS n FROM users')).n)
 

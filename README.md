@@ -80,6 +80,14 @@ No painel é possível:
 - enviar até 8 fotos por vez (o servidor converte para WebP, gera miniatura e remove o original);
 - acompanhar mensagens do formulário e marcar como lida/respondida, com atalho para o WhatsApp.
 
+A área **Site** (`/admin/site`) permite ajustar as configurações que antes ficavam fixas no código:
+
+- **Cores** do site (destaque, fundo e detalhe), persistidas e aplicadas em tempo real no front;
+- **Contatos**: WhatsApp, telefone, e-mail comercial e região — aparecem no hero, botões, canais de contato e rodapé;
+- **Logo**: enviar um novo logo (processado no servidor para WebP) ou restaurar o padrão.
+
+Essas configurações ficam persistidas no banco (`tabela settings`) e lidas por `GET /api/site`; o painel admin responde em `GET|PUT /api/admin/site` e faz upload/remoção em `POST|DELETE /api/admin/site/logo`. Validações no backend: cores em hex, fundo escuro (contraste) e contraste mínimo entre as cores escolhidas.
+
 A seção **Obras recentes** mostra apenas obras **publicadas e com pelo menos uma foto**. Quando não há nenhuma, a seção passa a exibir uma **galeria com todas as fotos enviadas pelo painel**, mesmo de obras ainda não publicadas (`GET /api/gallery`). Sem nenhuma foto enviada, mostra o convite para pedir referências no WhatsApp. Atenção: toda foto enviada no painel fica pública nessa galeria; para tirar uma foto do site, exclua a foto no painel.
 
 ## Contato
@@ -105,7 +113,7 @@ O formulário grava a mensagem no SQLite (`messages`). Não há envio de e-mail:
 
 ## Pendências de conteúdo (confirmar com o cliente)
 
-- e-mail público (não usar formulário por e-mail até existir endereço);
+- e-mail público (o campo comercial do painel, quando preenchido, vira o e-mail exibido no site; o endereço final pode precisar ser confirmado com você);
 - lista exata de bairros/cidades atendidos e eventuais taxas de deslocamento;
 - termos de garantia (peças e mão de obra) e abrangência do plantão;
 - fotos reais das obras (as atuais em rascunho são testes);

@@ -36,6 +36,9 @@ import {
   updateMessageStatus,
   deleteMessage,
   serializeMessage,
+  getSiteSettings,
+  saveSiteSettings,
+  SITE_PADRAO,
 } from './db.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -267,6 +270,50 @@ const workFields = (body) => ({
   published: body?.published === true,
 })
 
+/* ---------- configurações do site ---------- */
+
+const COR_HEX = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i
+
+function normalizarCor(valor) {
+  const texto = String(valor ?? '').trim()
+  if (!COR_HEX.test(texto)) return null
+  const hex = texto.replace('#', '')
+  const cheia = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex
+  return `#${cheia.toLowerCase()}`
+}
+
+function luminanciaRelativa(hex) {
+  const canais = [1, 3, 5].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * canais[0] + 0.7152 * canais[1] + 0.0722 * canais[2]
+}
+
+function contrasteCores(a, b) {
+  const la = luminanciaRelativa(a)
+  const lb = luminanciaRelativa(b)
+  const claro = Math.max(la, lb)
+  const escuro = Math.min(la, lb)
+  return (claro + 0.05) / (escuro + 0.05)
+}
+
+function normalizarWhatsApp(valor) {
+  let digitos = String(valor ?? '').replace(/\D/g, '').replace(/^0+/, '')
+  if (!digitos) return ''
+  if (digitos.length === 10 || digitos.length === 11) digitos = `55${digitos}`
+  if (digitos.length < 12 || digitos.length > 13 || !digitos.startsWith('55')) return null
+  return digitos
+}
+
+function normalizarEmail(valor) {
+  const texto = String(valor ?? '').trim().slice(0, 160)
+  if (!texto) return ''
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(texto) ? texto : null
+}
+
+app.get('/api/site', async (_req, res) => res.json({ settings: await getSiteSettings() }))
+
 app.get('/api/health', (_req, res) => res.json({
   ok: !globalThis.__inacioBancoErro,
   database: bancoRemoto ? 'turso' : 'sqlite',
@@ -300,6 +347,53 @@ app.post('/api/contact', contactLimiter, async (req, res) => {
 
 app.get('/api/admin/works', requireAuth, async (_req, res) => res.json({ works: await listWorks() }))
 app.get('/api/admin/messages', requireAuth, async (_req, res) => res.json({ messages: await listMessages() }))
+app.get('/api/admin/site', requireAuth, async (_req, res) => res.json({ settings: await getSiteSettings() }))
+
+app.put('/api/admin/site', adminMutation, async (req, res) => {
+  const body = req.body ?? {}
+  const atual = await getSiteSettings()
+  const escolha = (campo, padrao) => (body[campo] === undefined ? padrao : body[campo])
+
+  const whatsapp = normalizarWhatsApp(escolha('whatsapp', atual.whatsapp))
+  if (!whatsapp) return error(res, 422, 'Informe o WhatsApp com DDD (10 ou 11 dígitos).')
+
+  const telefoneBruto = escolha('telefone', atual.telefone)
+  const telefone = telefoneBruto === '' ? whatsapp : normalizarWhatsApp(telefoneBruto)
+  if (!telefone) return error(res, 422, 'Informe o telefone com DDD ou deixe em branco para usar o WhatsApp.')
+
+  const email = normalizarEmail(escolha('email', atual.email))
+  if (email === null) return error(res, 422, 'Informe um e-mail válido ou deixe em branco.')
+
+  const corDestaque = normalizarCor(escolha('corDestaque', atual.corDestaque))
+  if (!corDestaque) return error(res, 422, 'Cor de destaque inválida.')
+  const corFundo = normalizarCor(escolha('corFundo', atual.corFundo))
+  if (!corFundo) return error(res, 422, 'Cor de fundo inválida.')
+  const corDourado = normalizarCor(escolha('corDourado', atual.corDourado))
+  if (!corDourado) return error(res, 422, 'Cor de detalhe inválida.')
+
+  if (luminanciaRelativa(corFundo) > 0.35) {
+    return error(res, 422, 'Escolha um fundo escuro. O site usa texto claro e precisa desse contraste.')
+  }
+  if (contrasteCores(corDestaque, corFundo) < 2.2) {
+    return error(res, 422, 'A cor de destaque precisa contrastar com o fundo.')
+  }
+  if (contrasteCores(corDourado, corFundo) < 2.2) {
+    return error(res, 422, 'A cor de detalhe precisa contrastar com o fundo.')
+  }
+
+  const regiao = cleanText(escolha('regiao', atual.regiao), 120) || SITE_PADRAO.regiao
+  const settings = await saveSiteSettings({
+    ...atual,
+    corDestaque,
+    corFundo,
+    corDourado,
+    whatsapp,
+    telefone,
+    email,
+    regiao,
+  })
+  return res.json({ settings })
+})
 
 app.patch('/api/admin/messages/:id', adminMutation, async (req, res) => {
   const id = Number(req.params.id)
@@ -359,6 +453,23 @@ async function removePhotoFile(ref) {
   try { await fs.promises.unlink(path.join(UPLOAD_DIR, ref)) } catch { /* arquivo ausente */ }
 }
 
+// O logo pode ser uma URL do Blob ou um arquivo local em /uploads.
+async function removeLogoFile(ref) {
+  if (!ref || ref === SITE_PADRAO.logo) return
+  if (/^https?:\/\//i.test(ref)) {
+    if (!USA_BLOB) return
+    try {
+      const { del } = await import('@vercel/blob')
+      await del(ref, BLOB_TOKEN ? { token: BLOB_TOKEN } : undefined)
+    } catch { /* já removido */ }
+    return
+  }
+  if (!ref.startsWith('/uploads/')) return
+  const nome = ref.slice('/uploads/'.length)
+  if (!/^[\w.-]+\.webp$/.test(nome)) return
+  try { await fs.promises.unlink(path.join(UPLOAD_DIR, nome)) } catch { /* arquivo ausente */ }
+}
+
 app.delete('/api/admin/works/:id', adminMutation, async (req, res) => {
   const id = Number(req.params.id)
   const work = await getWorkWithPhotos(id)
@@ -412,6 +523,46 @@ app.post('/api/admin/works/:id/photos', adminMutation, (req, res, next) => {
     return error(res, 400, err instanceof Error ? `Falha no upload: ${err.message}` : 'Não foi possível processar essa imagem.')
   }
   return res.status(201).json({ work: await getWorkWithPhotos(workId) })
+})
+
+app.post('/api/admin/site/logo', adminMutation, (req, res, next) => {
+  upload.single('logo')(req, res, (err) => err ? next(err) : next())
+}, async (req, res) => {
+  if (NA_VERCEL && !USA_BLOB) return error(res, 503, 'Uploads não configurados: conecte um Blob store ao projeto na Vercel.')
+  if (!req.file) return error(res, 400, 'Selecione uma imagem para o logo.')
+
+  let novoLogo
+  try {
+    const source = sharp(req.file.buffer, { limitInputPixels: 40_000_000 })
+    const metadata = await source.metadata()
+    const formatos = ['jpeg', 'png', 'webp', 'avif', 'tiff', 'heif', 'svg']
+    if (!metadata.width || !metadata.height || !formatos.includes(metadata.format || '')) {
+      throw new Error('Formato de imagem não reconhecido.')
+    }
+    const buffer = await sharp(req.file.buffer, { limitInputPixels: 40_000_000 })
+      .rotate()
+      .resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 90, alphaQuality: 100 })
+      .toBuffer()
+    const nome = `marca-${Date.now()}-${crypto.randomBytes(5).toString('hex')}.webp`
+    const ref = await salvarImagem(nome, buffer)
+    novoLogo = /^https?:\/\//i.test(ref) ? ref : `/uploads/${ref}`
+    const atual = await getSiteSettings()
+    const settings = await saveSiteSettings({ ...atual, logo: novoLogo })
+    await removeLogoFile(atual.logo)
+    return res.status(201).json({ settings })
+  } catch (err) {
+    if (novoLogo) await removeLogoFile(novoLogo)
+    return error(res, 400, err instanceof Error ? `Falha no upload: ${err.message}` : 'Não foi possível processar essa imagem.')
+  }
+})
+
+app.delete('/api/admin/site/logo', adminMutation, async (_req, res) => {
+  const atual = await getSiteSettings()
+  if (atual.logo === SITE_PADRAO.logo) return res.json({ settings: atual })
+  const settings = await saveSiteSettings({ ...atual, logo: SITE_PADRAO.logo })
+  await removeLogoFile(atual.logo)
+  return res.json({ settings })
 })
 
 app.delete('/api/admin/photos/:id', adminMutation, async (req, res) => {

@@ -48,14 +48,16 @@ if (totalRemoto > 0 && !forcar && !teste) {
 }
 
 // Sobe as imagens para o Blob e devolve a URL pública de cada uma.
+// Aceita o token fixo ou, se você rodou `vercel env pull`, o OIDC (BLOB_STORE_ID).
 const token = process.env.BLOB_READ_WRITE_TOKEN
+const viaOidc = !token && !!process.env.BLOB_STORE_ID && !!process.env.VERCEL_OIDC_TOKEN
 const urls = new Map()
-if (photos.length && !token && !teste) {
-  console.error('Há fotos para migrar: defina BLOB_READ_WRITE_TOKEN.')
+if (photos.length && !token && !viaOidc && !teste) {
+  console.error('Há fotos para migrar: defina BLOB_READ_WRITE_TOKEN no server/.env.')
   process.exit(1)
 }
 
-if (token) {
+if (token || viaOidc) {
   const { put } = await import('@vercel/blob')
   for (const foto of photos) {
     for (const campo of ['file', 'thumb']) {
@@ -73,7 +75,7 @@ if (token) {
         contentType: 'image/webp',
         addRandomSuffix: false,
         allowOverwrite: true,
-        token,
+        ...(token ? { token } : {}),
       })
       urls.set(valor, url)
       console.log(`  ok ${valor}`)

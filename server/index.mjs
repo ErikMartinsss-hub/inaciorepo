@@ -48,7 +48,10 @@ const CREDENTIALS_PATH = path.join(here, 'CREDENCIAIS-ADMIN.txt')
 const SESSION_COOKIE = 'ib_admin_session'
 // Na Vercel o disco é somente leitura e as fotos vão para o Blob.
 const NA_VERCEL = !!process.env.VERCEL
-const USA_BLOB = !!process.env.BLOB_READ_WRITE_TOKEN
+// Conexões novas da Vercel usam OIDC (BLOB_STORE_ID + VERCEL_OIDC_TOKEN) em vez
+// do token fixo. Aceitamos os dois: token quando existir, senão OIDC.
+const BLOB_TOKEN = process.env.BLOB_READ_WRITE_TOKEN
+const USA_BLOB = !!BLOB_TOKEN || (NA_VERCEL && !!process.env.BLOB_STORE_ID)
 
 try { process.loadEnvFile?.(ENV_PATH) } catch { /* arquivo opcional */ }
 
@@ -311,7 +314,7 @@ async function salvarImagem(nome, buffer) {
     const { url } = await put(`fotos/${nome}`, buffer, {
       access: 'public',
       contentType: 'image/webp',
-      token: process.env.BLOB_READ_WRITE_TOKEN,
+      ...(BLOB_TOKEN ? { token: BLOB_TOKEN } : {}),
     })
     return url
   }
@@ -324,7 +327,7 @@ async function removePhotoFile(ref) {
     if (!USA_BLOB) return
     try {
       const { del } = await import('@vercel/blob')
-      await del(ref, { token: process.env.BLOB_READ_WRITE_TOKEN })
+      await del(ref, BLOB_TOKEN ? { token: BLOB_TOKEN } : undefined)
     } catch { /* já removida */ }
     return
   }
@@ -347,7 +350,7 @@ app.delete('/api/admin/works/:id', adminMutation, async (req, res) => {
 app.post('/api/admin/works/:id/photos', adminMutation, (req, res, next) => {
   upload.array('photos', 8)(req, res, (err) => err ? next(err) : next())
 }, async (req, res) => {
-  if (NA_VERCEL && !USA_BLOB) return error(res, 503, 'Uploads não configurados: defina BLOB_READ_WRITE_TOKEN nas variáveis da Vercel.')
+  if (NA_VERCEL && !USA_BLOB) return error(res, 503, 'Uploads não configurados: conecte um Blob store ao projeto na Vercel.')
   const workId = Number(req.params.id)
   const work = await getWorkWithPhotos(workId)
   if (!work) return error(res, 404, 'Trabalho não encontrado.')

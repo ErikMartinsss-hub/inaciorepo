@@ -4,12 +4,13 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/[...rota].mjs": {
+    "api/index.mjs": {
       "maxDuration": 30,
       "memory": 1024
     }
   },
   "rewrites": [
-    { "source": "/((?!api/|assets/|uploads/|images/|marca-icone\\.webp|video-background\\.mp4|og\\.jpg|robots\\.txt|favicon|apple-touch-icon).*)", "destination": "/index.html" }
+    { "source": "/api/:path*", "destination": "/api" },
+    { "source": "/((?!assets/|uploads/|images/|marca-icone\\.webp|video-background\\.mp4|og\\.jpg|robots\\.txt|favicon|apple-touch-icon).*)", "destination": "/index.html" }
   ]
 }

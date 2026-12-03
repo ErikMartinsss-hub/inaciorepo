@@ -11,13 +11,18 @@ try { process.loadEnvFile?.(join(here, '.env')) } catch { /* arquivo opcional */
 // cai no arquivo local — mesmo dialeto SQL, então o código é o mesmo.
 const url = process.env.TURSO_DATABASE_URL || pathToFileURL(join(here, 'data.db')).href
 export const bancoRemoto = /^(libsql|wss?|https?):/i.test(url)
+// Na Vercel o disco é somente leitura: sem Turso não há banco nenhum e o
+// arquivo local nem abre. O index.mjs detecta isso e responde 503 explicativo.
+export const semBancoNaVercel = !!process.env.VERCEL && !bancoRemoto
 
 // Na Vercel usamos o cliente HTTP puro, sem binário nativo.
-const { createClient } = bancoRemoto
+const { createClient } = (bancoRemoto || semBancoNaVercel)
   ? await import('@libsql/client/web')
   : await import('@libsql/client')
 
-export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined })
+export const db = semBancoNaVercel
+  ? null
+  : createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined })
 
 const ESQUEMA = [
   `CREATE TABLE IF NOT EXISTS users (

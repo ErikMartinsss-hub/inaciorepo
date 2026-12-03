@@ -55,7 +55,9 @@ const USA_BLOB = !!BLOB_TOKEN || (NA_VERCEL && !!process.env.BLOB_STORE_ID)
 
 try { process.loadEnvFile?.(ENV_PATH) } catch { /* arquivo opcional */ }
 
-if (!USA_BLOB) fs.mkdirSync(UPLOAD_DIR, { recursive: true })
+if (!USA_BLOB) {
+  try { fs.mkdirSync(UPLOAD_DIR, { recursive: true }) } catch { /* disco somente leitura */ }
+}
 
 function readEnvValue(key) {
   const line = fs.existsSync(ENV_PATH) ? fs.readFileSync(ENV_PATH, 'utf8').split(/\r?\n/).find((item) => item.startsWith(`${key}=`)) : undefined

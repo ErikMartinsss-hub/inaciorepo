@@ -1,15 +1,22 @@
-import { DatabaseSync } from 'node:sqlite'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-export const db = new DatabaseSync(join(here, 'data.db'))
 
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
+// Em produção usamos o Turso (libSQL na nuvem). Sem TURSO_DATABASE_URL,
+// cai no arquivo local — mesmo dialeto SQL, então o código é o mesmo.
+const url = process.env.TURSO_DATABASE_URL || pathToFileURL(join(here, 'data.db')).href
+export const bancoRemoto = /^(libsql|wss?|https?):/i.test(url)
 
-  CREATE TABLE IF NOT EXISTS users (
+// Na Vercel usamos o cliente HTTP puro, sem binário nativo.
+const { createClient } = bancoRemoto
+  ? await import('@libsql/client/web')
+  : await import('@libsql/client')
+
+export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined })
+
+const ESQUEMA = [
+  `CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -17,9 +24,8 @@ db.exec(`
     role TEXT NOT NULL DEFAULT 'admin',
     token_version INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS works (
+  )`,
+  `CREATE TABLE IF NOT EXISTS works (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     service TEXT NOT NULL,
@@ -29,9 +35,8 @@ db.exec(`
     published INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS photos (
+  )`,
+  `CREATE TABLE IF NOT EXISTS photos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
     file TEXT NOT NULL,
@@ -39,9 +44,8 @@ db.exec(`
     alt TEXT NOT NULL DEFAULT '',
     position INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS messages (
+  )`,
+  `CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     phone TEXT NOT NULL,
@@ -51,34 +55,56 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'novo',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_photos_work ON photos(work_id)',
+  'CREATE INDEX IF NOT EXISTS idx_works_published ON works(published, work_date)',
+  'CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status, created_at)',
+]
 
-  CREATE INDEX IF NOT EXISTS idx_photos_work ON photos(work_id);
-  CREATE INDEX IF NOT EXISTS idx_works_published ON works(published, work_date);
-  CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status, created_at);
-`)
-
-// Migração: bancos criados antes da troca de senha não têm a coluna.
-{
-  const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name)
-  if (!userCols.includes('token_version')) {
-    db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0')
+export async function initDb() {
+  if (!bancoRemoto) {
+    // Só o arquivo local aceita PRAGMA; o Turso já gerencia isso no servidor.
+    await db.execute('PRAGMA journal_mode = WAL')
+    await db.execute('PRAGMA foreign_keys = ON')
+  }
+  await db.batch(ESQUEMA)
+  // Migração: bancos criados antes da troca de senha não têm a coluna.
+  const colunas = (await db.execute("SELECT name FROM pragma_table_info('users')")).rows.map((c) => c.name)
+  if (!colunas.includes('token_version')) {
+    try { await db.execute('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0') } catch { /* outra instância já migrou */ }
   }
 }
 
-export const userCount = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n
-
-export function createUser({ name, email, passwordHash, role = 'admin' }) {
-  return db.prepare(
-    'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)'
-  ).run(name, email, passwordHash, role)
+const um = async (sql, args = []) => (await db.execute({ sql, args })).rows[0] ?? null
+const todos = async (sql, args = []) => (await db.execute({ sql, args })).rows
+const rodar = async (sql, args = []) => {
+  const resultado = await db.execute({ sql, args })
+  return { changes: Number(resultado.rowsAffected), lastInsertRowid: Number(resultado.lastInsertRowid) }
 }
 
+// Fotos antigas guardam só o nome do arquivo; as novas (Blob) guardam a URL completa.
+export const urlFoto = (ref) => (/^https?:\/\//i.test(ref) ? ref : `/uploads/${ref}`)
+
+export const userCount = async () => Number((await um('SELECT COUNT(*) AS n FROM users')).n)
+
+export const createUser = ({ name, email, passwordHash, role = 'admin' }) =>
+  rodar('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)', [name, email, passwordHash, role])
+
 export const findUserByEmail = (email) =>
-  db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').get(email)
+  um('SELECT * FROM users WHERE email = ? COLLATE NOCASE', [email])
 
 export const findUserById = (id) =>
-  db.prepare('SELECT id, name, email, role, created_at FROM users WHERE id = ?').get(id)
+  um('SELECT id, name, email, role, created_at FROM users WHERE id = ?', [id])
+
+export const findUserSession = (id) =>
+  um('SELECT id, name, email, role, token_version FROM users WHERE id = ?', [id])
+
+export const findUserWithHash = (id) => um('SELECT * FROM users WHERE id = ?', [id])
+
+export async function updatePassword(id, passwordHash) {
+  await rodar('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?', [passwordHash, id])
+  return Number((await um('SELECT token_version FROM users WHERE id = ?', [id]))?.token_version ?? 0)
+}
 
 export function serializeWork(row, photos) {
   return {
@@ -93,50 +119,79 @@ export function serializeWork(row, photos) {
     updatedAt: row.updated_at,
     photos: photos.map((p) => ({
       id: p.id,
-      url: `/uploads/${p.file}`,
-      thumb: `/uploads/${p.thumb}`,
+      url: urlFoto(p.file),
+      thumb: urlFoto(p.thumb),
       alt: p.alt,
       position: p.position,
     })),
   }
 }
 
-export function listWorks({ publishedOnly = false } = {}) {
-  const works = db.prepare(
+export async function listWorks({ publishedOnly = false } = {}) {
+  const works = await todos(
     `SELECT * FROM works ${publishedOnly ? 'WHERE published = 1' : ''}
      ORDER BY ${publishedOnly ? 'COALESCE(work_date, created_at) DESC, id DESC' : 'updated_at DESC, id DESC'}`
-  ).all()
-  const photos = db.prepare('SELECT * FROM photos ORDER BY work_id, position, id').all()
-  const byWork = new Map()
-  for (const photo of photos) {
-    if (!byWork.has(photo.work_id)) byWork.set(photo.work_id, [])
-    byWork.get(photo.work_id).push(photo)
+  )
+  const photos = await todos('SELECT * FROM photos ORDER BY work_id, position, id')
+  const porObra = new Map()
+  for (const foto of photos) {
+    if (!porObra.has(foto.work_id)) porObra.set(foto.work_id, [])
+    porObra.get(foto.work_id).push(foto)
   }
-  return works.map((w) => serializeWork(w, byWork.get(w.id) || []))
+  return works.map((obra) => serializeWork(obra, porObra.get(obra.id) || []))
 }
 
-export const getWork = (id) => db.prepare('SELECT * FROM works WHERE id = ?').get(id)
+export const getWork = (id) => um('SELECT * FROM works WHERE id = ?', [id])
 
-export function getWorkWithPhotos(id) {
-  const row = getWork(id)
+export async function getWorkWithPhotos(id) {
+  const row = await getWork(id)
   if (!row) return null
-  const photos = db.prepare('SELECT * FROM photos WHERE work_id = ? ORDER BY position, id').all(id)
+  const photos = await todos('SELECT * FROM photos WHERE work_id = ? ORDER BY position, id', [id])
   return serializeWork(row, photos)
 }
 
 export const listPhotos = (workId) =>
-  db.prepare('SELECT * FROM photos WHERE work_id = ? ORDER BY position, id').all(workId)
+  todos('SELECT * FROM photos WHERE work_id = ? ORDER BY position, id', [workId])
 
 // Fotos enviadas no painel, independente da obra estar publicada.
-export function listGalleryPhotos(limit = 60) {
-  return db.prepare('SELECT id, file, thumb, alt FROM photos ORDER BY id DESC LIMIT ?').all(limit)
+export async function listGalleryPhotos(limit = 60) {
+  return (await todos('SELECT id, file, thumb, alt FROM photos ORDER BY id DESC LIMIT ?', [limit]))
     .map((p) => ({
       id: p.id,
-      url: `/uploads/${p.file}`,
-      thumb: `/uploads/${p.thumb}`,
+      url: urlFoto(p.file),
+      thumb: urlFoto(p.thumb),
       alt: p.alt,
     }))
 }
+
+export async function createWork(fields) {
+  return rodar(
+    'INSERT INTO works (title, service, description, work_date, location, published) VALUES (?, ?, ?, ?, ?, ?)',
+    [fields.title, fields.service, fields.description, fields.workDate, fields.location, fields.published ? 1 : 0]
+  )
+}
+
+export const updateWork = (id, fields) =>
+  rodar(
+    `UPDATE works SET title = ?, service = ?, description = ?, work_date = ?, location = ?, published = ?, updated_at = datetime('now') WHERE id = ?`,
+    [fields.title, fields.service, fields.description, fields.workDate, fields.location, fields.published ? 1 : 0, id]
+  )
+
+export function deleteWork(id) {
+  return db.batch([
+    { sql: 'DELETE FROM photos WHERE work_id = ?', args: [id] },
+    { sql: 'DELETE FROM works WHERE id = ?', args: [id] },
+  ])
+}
+
+export const countPhotos = async (workId) => Number((await um('SELECT COUNT(*) AS n FROM photos WHERE work_id = ?', [workId])).n)
+
+export const createPhoto = ({ workId, file, thumb, alt, position }) =>
+  rodar('INSERT INTO photos (work_id, file, thumb, alt, position) VALUES (?, ?, ?, ?, ?)', [workId, file, thumb, alt, position])
+
+export const getPhoto = (id) => um('SELECT * FROM photos WHERE id = ?', [id])
+
+export const deletePhoto = (id) => rodar('DELETE FROM photos WHERE id = ?', [id])
 
 export function serializeMessage(row) {
   return {
@@ -152,27 +207,22 @@ export function serializeMessage(row) {
   }
 }
 
-export function createMessage({ name, phone, service, city, details }) {
-  return db.prepare(
-    'INSERT INTO messages (name, phone, service, city, details) VALUES (?, ?, ?, ?, ?)'
-  ).run(name, phone, service, city, details)
+export const createMessage = ({ name, phone, service, city, details }) =>
+  rodar('INSERT INTO messages (name, phone, service, city, details) VALUES (?, ?, ?, ?, ?)', [name, phone, service, city, details])
+
+export async function listMessages() {
+  const rows = await todos(`SELECT * FROM messages
+    ORDER BY CASE status WHEN 'novo' THEN 0 WHEN 'lido' THEN 1 ELSE 2 END, created_at DESC, id DESC`)
+  return rows.map(serializeMessage)
 }
 
-export const listMessages = () =>
-  db.prepare(`SELECT * FROM messages
-    ORDER BY CASE status WHEN 'novo' THEN 0 WHEN 'lido' THEN 1 ELSE 2 END, created_at DESC, id DESC`)
-    .all()
-    .map(serializeMessage)
+export const getMessage = (id) => um('SELECT * FROM messages WHERE id = ?', [id])
 
-export const getMessage = (id) => db.prepare('SELECT * FROM messages WHERE id = ?').get(id)
-
-export function updateMessageStatus(id, status) {
-  db.prepare(`UPDATE messages SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(status, id)
+export async function updateMessageStatus(id, status) {
+  await rodar(`UPDATE messages SET status = ?, updated_at = datetime('now') WHERE id = ?`, [status, id])
   return getMessage(id)
 }
 
-export const deleteMessage = (id) => db.prepare('DELETE FROM messages WHERE id = ?').run(id)
+export const deleteMessage = (id) => rodar('DELETE FROM messages WHERE id = ?', [id])
 
-export const countNewMessages = () =>
-  db.prepare(`SELECT COUNT(*) AS n FROM messages WHERE status = 'novo'`).get().n
-
+export const countNewMessages = async () => Number((await um(`SELECT COUNT(*) AS n FROM messages WHERE status = 'novo'`)).n)

@@ -3,7 +3,7 @@
 Site institucional de manutenção, instalação e venda de bombas, com painel próprio para publicar obras e receber pedidos de contato.
 
 - **Front-end:** React + TypeScript + Vite (`src/`)
-- **Servidor:** Express + SQLite (`server/`) — serve o build e a API na mesma porta
+- **Servidor:** Express + SQLite local / Turso (libSQL) em produção (`server/`) — serve o build e a API
 - **Abertura:** vídeo local `public/video-background.mp4` (1920×1080, 3,9 s) com posição controlada pela rolagem; poster extraído do próprio vídeo
 - **Identidade:** logo e ícone fornecidos pelo cliente (`public/marca-icone.webp`, `public/og.jpg`)
 
@@ -24,6 +24,45 @@ npm start
 ```
 
 `npm start` sobe o servidor em `http://127.0.0.1:3334`, servindo `dist/` e a API. O build precisa existir antes de abrir o site por essa porta.
+
+## Publicação (Vercel + Turso + Blob)
+
+Na Vercel o disco é somente leitura e efêmero, então banco e fotos ficam fora da função:
+
+- **Banco:** [Turso](https://turso.tech) (libSQL) — `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`. Sem essas variáveis o projeto usa `server/data.db`, então o desenvolvimento local continua igual.
+- **Fotos:** Vercel Blob — `BLOB_READ_WRITE_TOKEN`. Sem o token, os uploads locais continuam caindo em `server/uploads/`.
+- **API:** o mesmo app Express roda como função em `api/[...rota].mjs`; o React é servido como estático a partir de `dist/`.
+
+### Variáveis de ambiente (Vercel → Settings → Environment Variables)
+
+| Variável | Obrigatória | Uso |
+| --- | --- | --- |
+| `JWT_SECRET` | sim | assina a sessão do painel (string longa e aleatória) |
+| `TURSO_DATABASE_URL` | sim | URL `libsql://...` do banco |
+| `TURSO_AUTH_TOKEN` | sim | token de acesso ao Turso |
+| `BLOB_READ_WRITE_TOKEN` | sim | upload das fotos |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | no primeiro deploy | cria o admin se ainda não existir |
+| `ADMIN_NAME` | não | nome exibido no painel |
+| `COOKIE_SECURE` | sim (`1`) | cookie de sessão só via HTTPS |
+
+### Passo a passo
+
+1. Crie o banco no Turso (`turso db create inacio-bombas`) e gere um token (`turso db tokens create inacio-bombas`).
+2. Crie um Blob store no projeto da Vercel e copie o `BLOB_READ_WRITE_TOKEN`.
+3. Cadastre as variáveis acima em Production e Preview.
+4. Migre o conteúdo atual (obras, fotos, mensagens e o usuário admin):
+
+   ```powershell
+   $env:TURSO_DATABASE_URL='libsql://...'
+   $env:TURSO_AUTH_TOKEN='...'
+   $env:BLOB_READ_WRITE_TOKEN='...'
+   npm run migrar
+   ```
+
+   Use `npm run migrar -- --teste` para só conferir. O script recusa sobrescrever um banco remoto que já tenha obras, a menos que use `--forcar`.
+5. Faça o deploy (`vercel` ou importe o repositório). Build: `npm run build`, saída `dist`, função `api/[...rota].mjs`.
+
+A Vercel limita o corpo da requisição a ~4,5 MB. O painel reduz as fotos no navegador antes de enviar e divide em lotes de até 3,5 MB, então o limite não aparece no uso normal. O plano Hobby é para uso não comercial; site de empresa precisa do plano Pro.
 
 ## Painel
 
@@ -72,19 +111,20 @@ Nenhuma imagem foi gerada por IA. As fotos de obra devem ser enviadas pelo paine
 
 ## Segurança e deploy
 
-- `server/.env`, `server/data.db*`, `server/uploads/*` e `server/CREDENCIAIS-ADMIN.txt` estão no `.gitignore`.
+- `server/.env`, `server/data.db*`, `server/uploads/*` e `server/CREDENCIAIS-ADMIN.txt` estão no `.gitignore` (inclusive as cópias em `server/.backup-pre-pw/`).
 - Troque a senha inicial depois do primeiro acesso e apague `CREDENCIAIS-ADMIN.txt`.
 - Em produção com HTTPS, defina `COOKIE_SECURE=1`.
-- Faça backup de `server/data.db` e de `server/uploads/`.
-- Para publicação, veja as instruções da skill de publicação; este projeto ainda não tem domínio definido.
+- Faça backup de `server/data.db` e de `server/uploads/` enquanto rodar local.
+- O rate limit é em memória: na Vercel ele vale por instância da função, não para o projeto inteiro.
 
 ## Estrutura
 
 ```
 site/
   src/            App.tsx, estilos e entrada do React
-  server/         API Express, banco SQLite e uploads
+  server/         API Express, banco (local/Turso) e uploads
+  api/            função da Vercel que atende /api/*
   public/         vídeo, poster, logo, ícones e robots.txt
-  scripts/        utilitários de marca
+  scripts/        utilitários de marca e migração para o Turso
   dist/           build gerado (não versionar)
 ```

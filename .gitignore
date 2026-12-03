@@ -17,3 +17,5 @@ server/.backup*/
 *.pem
 *.key
 *.log
+!server/.env.example
+!.env.example

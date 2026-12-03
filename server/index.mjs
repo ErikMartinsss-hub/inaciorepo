@@ -11,7 +11,32 @@ import cookieParser from 'cookie-parser'
 import multer from 'multer'
 import helmet from 'helmet'
 import sharp from 'sharp'
-import { db, createUser, findUserByEmail, listWorks, getWorkWithPhotos, listPhotos, listGalleryPhotos, createMessage, listMessages, getMessage, updateMessageStatus, deleteMessage, serializeMessage } from './db.mjs'
+import {
+  initDb,
+  bancoRemoto,
+  createWork,
+  updateWork,
+  deleteWork,
+  createPhoto,
+  getPhoto,
+  deletePhoto,
+  countPhotos,
+  listPhotos,
+  createUser,
+  findUserByEmail,
+  findUserSession,
+  findUserWithHash,
+  updatePassword,
+  listWorks,
+  getWorkWithPhotos,
+  listGalleryPhotos,
+  createMessage,
+  listMessages,
+  getMessage,
+  updateMessageStatus,
+  deleteMessage,
+  serializeMessage,
+} from './db.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = path.resolve(here, '..')
@@ -21,9 +46,13 @@ const UPLOAD_DIR = path.join(here, 'uploads')
 const ENV_PATH = path.join(here, '.env')
 const CREDENTIALS_PATH = path.join(here, 'CREDENCIAIS-ADMIN.txt')
 const SESSION_COOKIE = 'ib_admin_session'
+// Na Vercel o disco é somente leitura e as fotos vão para o Blob.
+const NA_VERCEL = !!process.env.VERCEL
+const USA_BLOB = !!process.env.BLOB_READ_WRITE_TOKEN
 
-fs.mkdirSync(UPLOAD_DIR, { recursive: true })
 try { process.loadEnvFile?.(ENV_PATH) } catch { /* arquivo opcional */ }
+
+if (!USA_BLOB) fs.mkdirSync(UPLOAD_DIR, { recursive: true })
 
 function readEnvValue(key) {
   const line = fs.existsSync(ENV_PATH) ? fs.readFileSync(ENV_PATH, 'utf8').split(/\r?\n/).find((item) => item.startsWith(`${key}=`)) : undefined
@@ -43,20 +72,20 @@ function writeEnvValues(values) {
 
 let jwtSecret = process.env.JWT_SECRET || readEnvValue('JWT_SECRET')
 if (!jwtSecret) {
+  if (NA_VERCEL) throw new Error('Defina JWT_SECRET nas variáveis de ambiente da Vercel.')
   jwtSecret = crypto.randomBytes(48).toString('hex')
   writeEnvValues({ JWT_SECRET: jwtSecret })
 }
 
-let adminEmail = (process.env.ADMIN_EMAIL || readEnvValue('ADMIN_EMAIL') || 'admin@inaciobombas.local').toLowerCase()
-let adminName = process.env.ADMIN_NAME || readEnvValue('ADMIN_NAME') || 'Inácio Bombas (Admin)'
+const adminEmail = (process.env.ADMIN_EMAIL || readEnvValue('ADMIN_EMAIL') || 'admin@inaciobombas.local').toLowerCase()
+const adminName = process.env.ADMIN_NAME || readEnvValue('ADMIN_NAME') || 'Inácio Bombas (Admin)'
 let adminPassword = process.env.ADMIN_PASSWORD || readEnvValue('ADMIN_PASSWORD')
-if (!adminPassword && !findUserByEmail(adminEmail)) {
-  adminPassword = crypto.randomBytes(18).toString('base64url')
-  writeEnvValues({ ADMIN_EMAIL: adminEmail, ADMIN_NAME: adminName, ADMIN_PASSWORD: adminPassword })
-}
 
 const app = express()
 const server = createServer(app)
+if (NA_VERCEL) app.set('trust proxy', 1)
+if (NA_VERCEL && !bancoRemoto) throw new Error('Defina TURSO_DATABASE_URL e TURSO_AUTH_TOKEN nas variáveis de ambiente da Vercel.')
+
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Muitas tentativas. Aguarde 15 minutos.' } })
 const contactLimiter = rateLimit({ windowMs: 10 * 60 * 1000, limit: 6, standardHeaders: true, legacyHeaders: false, message: { error: 'Muitas mensagens em sequência. Aguarde alguns minutos ou chame no WhatsApp.' } })
 const passwordLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false, message: { error: 'Muitas tentativas. Aguarde 15 minutos.' } })
@@ -79,12 +108,12 @@ function error(res, status, message) {
   return res.status(status).json({ error: message })
 }
 
-function getSessionUser(req) {
+async function getSessionUser(req) {
   const token = req.cookies?.[SESSION_COOKIE]
   if (!token) return null
   try {
     const payload = jwt.verify(token, jwtSecret)
-    const row = db.prepare('SELECT id, name, email, role, token_version FROM users WHERE id = ?').get(Number(payload.sub))
+    const row = await findUserSession(Number(payload.sub))
     if (!row) return null
     // Revogação: tokens emitidos antes da troca de senha (token_version antigo) deixam de valer.
     if (Number(payload.tv ?? 0) !== Number(row.token_version ?? 0)) return null
@@ -105,8 +134,8 @@ function setSessionCookie(res, user, tokenVersion) {
   })
 }
 
-function requireAuth(req, res, next) {
-  const user = getSessionUser(req)
+async function requireAuth(req, res, next) {
+  const user = await getSessionUser(req)
   if (!user || user.role !== 'admin') return error(res, 401, 'Faça login como administrador para continuar.')
   req.admin = user
   return next()
@@ -145,7 +174,7 @@ const auth = express.Router()
 auth.post('/login', loginLimiter, async (req, res) => {
   const { email, password } = req.body ?? {}
   if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) return error(res, 400, 'Informe e-mail e senha.')
-  const user = findUserByEmail(email.trim().toLowerCase())
+  const user = await findUserByEmail(email.trim().toLowerCase())
   const valid = user ? await bcrypt.compare(password, user.password_hash) : false
   if (!valid) return error(res, 401, 'E-mail ou senha incorretos.')
   setSessionCookie(res, user, Number(user.token_version ?? 0))
@@ -155,8 +184,8 @@ auth.post('/logout', safeOrigin, (_req, res) => {
   res.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'strict', secure: process.env.COOKIE_SECURE === '1', path: '/' })
   return res.json({ ok: true })
 })
-auth.get('/me', (req, res) => {
-  const user = getSessionUser(req)
+auth.get('/me', async (req, res) => {
+  const user = await getSessionUser(req)
   if (!user || user.role !== 'admin') return error(res, 401, 'Não autenticado.')
   return res.json({ user })
 })
@@ -164,7 +193,7 @@ auth.get('/me', (req, res) => {
 auth.post('/password', passwordLimiter, safeOrigin, requireAuth, async (req, res) => {
   const { currentPassword, newPassword } = req.body ?? {}
   if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') return error(res, 400, 'Informe a senha atual e a nova senha.')
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.admin.id)
+  const user = await findUserWithHash(req.admin.id)
   if (!user) return error(res, 401, 'Não autenticado.')
   const valid = await bcrypt.compare(currentPassword, user.password_hash)
   if (!valid) return error(res, 401, 'Senha atual incorreta.')
@@ -173,22 +202,32 @@ auth.post('/password', passwordLimiter, safeOrigin, requireAuth, async (req, res
   if (newPassword === currentPassword) return error(res, 422, 'A nova senha deve ser diferente da senha atual.')
   const passwordHash = await bcrypt.hash(newPassword, 12)
   // token_version +1 invalida todas as sessões já emitidas (inclusive em outros aparelhos).
-  db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?').run(passwordHash, user.id)
-  const tokenVersion = Number(db.prepare('SELECT token_version FROM users WHERE id = ?').get(user.id)?.token_version ?? 0)
+  const tokenVersion = await updatePassword(user.id, passwordHash)
   // Reemite a sessão atual com a nova versão, mantendo este aparelho conectado.
   setSessionCookie(res, user, tokenVersion)
   return res.json({ ok: true })
 })
 app.use('/api/auth', auth)
 
-function ensureAdmin() {
-  if (findUserByEmail(adminEmail)) return
+async function ensureAdmin() {
+  if (await findUserByEmail(adminEmail)) return
   if (!adminPassword) {
-    throw new Error(`Admin ainda não foi configurado. Defina ADMIN_EMAIL e ADMIN_PASSWORD no arquivo ${ENV_PATH}.`)
+    if (NA_VERCEL) {
+      console.warn('[api] Nenhum admin cadastrado. Defina ADMIN_EMAIL e ADMIN_PASSWORD nas variáveis da Vercel.')
+      return
+    }
+    adminPassword = crypto.randomBytes(18).toString('base64url')
+    writeEnvValues({ ADMIN_EMAIL: adminEmail, ADMIN_NAME: adminName, ADMIN_PASSWORD: adminPassword })
   }
-  const passwordHash = bcrypt.hashSync(adminPassword, 12)
-  createUser({ name: adminName, email: adminEmail, passwordHash, role: 'admin' })
-  if (!fs.existsSync(CREDENTIALS_PATH)) {
+  const passwordHash = await bcrypt.hash(adminPassword, 12)
+  try {
+    await createUser({ name: adminName, email: adminEmail, passwordHash, role: 'admin' })
+  } catch (err) {
+    // Outra instância pode ter criado o admin ao mesmo tempo.
+    if (!(await findUserByEmail(adminEmail))) throw err
+    return
+  }
+  if (!NA_VERCEL && !fs.existsSync(CREDENTIALS_PATH)) {
     fs.writeFileSync(CREDENTIALS_PATH,
       `Acesso inicial do painel — Inácio Bombas\n\nURL local: http://localhost:${PORT}/login\nE-mail: ${adminEmail}\nSenha: ${adminPassword}\n\nGuarde esta senha em local seguro e apague este arquivo depois de salvá-la.\nNão envie estas credenciais por WhatsApp ou chat.\n`,
       { mode: 0o600 },
@@ -206,15 +245,15 @@ const workFields = (body) => ({
   published: body?.published === true,
 })
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, database: 'sqlite' }))
-app.get('/api/works', (_req, res) => res.json({ works: listWorks({ publishedOnly: true }).filter((work) => work.photos.length > 0) }))
+app.get('/api/health', (_req, res) => res.json({ ok: true, database: bancoRemoto ? 'turso' : 'sqlite' }))
+app.get('/api/works', async (_req, res) => res.json({ works: (await listWorks({ publishedOnly: true })).filter((work) => work.photos.length > 0) }))
 // Galeria pública: todas as fotos enviadas pelo admin, mesmo de obras não publicadas.
-app.get('/api/gallery', (_req, res) => res.json({ photos: listGalleryPhotos() }))
+app.get('/api/gallery', async (_req, res) => res.json({ photos: await listGalleryPhotos() }))
 
 const MESSAGE_STATUSES = new Set(['novo', 'lido', 'respondido'])
 const cleanText = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '')
 
-app.post('/api/contact', contactLimiter, (req, res) => {
+app.post('/api/contact', contactLimiter, async (req, res) => {
   const body = req.body ?? {}
   // Campo-armadilha invisível: se vier preenchido, é robô. Responde ok e não grava.
   if (cleanText(body.website, 120)) return res.status(201).json({ ok: true })
@@ -228,74 +267,94 @@ app.post('/api/contact', contactLimiter, (req, res) => {
   if (name.length < 2) return error(res, 422, 'Informe seu nome.')
   if (phone.length < 10 || phone.length > 13) return error(res, 422, 'Informe o WhatsApp com DDD.')
 
-  createMessage({ name, phone, service, city, details })
+  await createMessage({ name, phone, service, city, details })
   return res.status(201).json({ ok: true })
 })
 
-app.get('/api/admin/works', requireAuth, (_req, res) => res.json({ works: listWorks() }))
-app.get('/api/admin/messages', requireAuth, (_req, res) => res.json({ messages: listMessages() }))
+app.get('/api/admin/works', requireAuth, async (_req, res) => res.json({ works: await listWorks() }))
+app.get('/api/admin/messages', requireAuth, async (_req, res) => res.json({ messages: await listMessages() }))
 
-app.patch('/api/admin/messages/:id', adminMutation, (req, res) => {
+app.patch('/api/admin/messages/:id', adminMutation, async (req, res) => {
   const id = Number(req.params.id)
-  if (!Number.isSafeInteger(id) || !getMessage(id)) return error(res, 404, 'Mensagem não encontrada.')
+  if (!Number.isSafeInteger(id) || !(await getMessage(id))) return error(res, 404, 'Mensagem não encontrada.')
   const status = req.body?.status
   if (!MESSAGE_STATUSES.has(status)) return error(res, 422, 'Status inválido.')
-  return res.json({ message: serializeMessage(updateMessageStatus(id, status)) })
+  return res.json({ message: serializeMessage(await updateMessageStatus(id, status)) })
 })
 
-app.delete('/api/admin/messages/:id', adminMutation, (req, res) => {
+app.delete('/api/admin/messages/:id', adminMutation, async (req, res) => {
   const id = Number(req.params.id)
-  if (!Number.isSafeInteger(id) || !getMessage(id)) return error(res, 404, 'Mensagem não encontrada.')
-  deleteMessage(id)
+  if (!Number.isSafeInteger(id) || !(await getMessage(id))) return error(res, 404, 'Mensagem não encontrada.')
+  await deleteMessage(id)
   return res.json({ ok: true })
 })
 
-app.post('/api/admin/works', adminMutation, (req, res) => {
+app.post('/api/admin/works', adminMutation, async (req, res) => {
   const fields = workFields(req.body)
   if (!fields.title || !fields.service) return error(res, 422, 'Título e tipo de serviço são obrigatórios.')
-  const result = db.prepare('INSERT INTO works (title, service, description, work_date, location, published) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(fields.title, fields.service, fields.description, fields.workDate, fields.location, fields.published ? 1 : 0)
-  return res.status(201).json({ work: getWorkWithPhotos(Number(result.lastInsertRowid)) })
+  const resultado = await createWork(fields)
+  return res.status(201).json({ work: await getWorkWithPhotos(resultado.lastInsertRowid) })
 })
 
-app.patch('/api/admin/works/:id', adminMutation, (req, res) => {
+app.patch('/api/admin/works/:id', adminMutation, async (req, res) => {
   const id = Number(req.params.id)
-  if (!Number.isSafeInteger(id) || !getWorkWithPhotos(id)) return error(res, 404, 'Trabalho não encontrado.')
+  if (!Number.isSafeInteger(id) || !(await getWorkWithPhotos(id))) return error(res, 404, 'Trabalho não encontrado.')
   const fields = workFields(req.body)
   if (!fields.title || !fields.service) return error(res, 422, 'Título e tipo de serviço são obrigatórios.')
-  db.prepare(`UPDATE works SET title = ?, service = ?, description = ?, work_date = ?, location = ?, published = ?, updated_at = datetime('now') WHERE id = ?`)
-    .run(fields.title, fields.service, fields.description, fields.workDate, fields.location, fields.published ? 1 : 0, id)
-  return res.json({ work: getWorkWithPhotos(id) })
+  await updateWork(id, fields)
+  return res.json({ work: await getWorkWithPhotos(id) })
 })
 
-async function removePhotoFile(file) {
-  if (!/^[\w.-]+\.webp$/.test(file)) return
-  try { await fs.promises.unlink(path.join(UPLOAD_DIR, file)) } catch { /* arquivo ausente */ }
+async function salvarImagem(nome, buffer) {
+  if (USA_BLOB) {
+    const { put } = await import('@vercel/blob')
+    const { url } = await put(`fotos/${nome}`, buffer, {
+      access: 'public',
+      contentType: 'image/webp',
+      token: process.env.BLOB_READ_WRITE_TOKEN,
+    })
+    return url
+  }
+  await fs.promises.writeFile(path.join(UPLOAD_DIR, nome), buffer, { flag: 'wx' })
+  return nome
+}
+
+async function removePhotoFile(ref) {
+  if (/^https?:\/\//i.test(ref)) {
+    if (!USA_BLOB) return
+    try {
+      const { del } = await import('@vercel/blob')
+      await del(ref, { token: process.env.BLOB_READ_WRITE_TOKEN })
+    } catch { /* já removida */ }
+    return
+  }
+  if (!/^[\w.-]+\.webp$/.test(ref)) return
+  try { await fs.promises.unlink(path.join(UPLOAD_DIR, ref)) } catch { /* arquivo ausente */ }
 }
 
 app.delete('/api/admin/works/:id', adminMutation, async (req, res) => {
   const id = Number(req.params.id)
-  const work = getWorkWithPhotos(id)
+  const work = await getWorkWithPhotos(id)
   if (!work) return error(res, 404, 'Trabalho não encontrado.')
-  for (const photo of work.photos) {
-    await removePhotoFile(path.basename(photo.url))
-    await removePhotoFile(path.basename(photo.thumb))
+  for (const foto of await listPhotos(id)) {
+    await removePhotoFile(foto.file)
+    await removePhotoFile(foto.thumb)
   }
-  db.prepare('DELETE FROM photos WHERE work_id = ?').run(id)
-  db.prepare('DELETE FROM works WHERE id = ?').run(id)
+  await deleteWork(id)
   return res.json({ ok: true })
 })
 
 app.post('/api/admin/works/:id/photos', adminMutation, (req, res, next) => {
   upload.array('photos', 8)(req, res, (err) => err ? next(err) : next())
 }, async (req, res) => {
+  if (NA_VERCEL && !USA_BLOB) return error(res, 503, 'Uploads não configurados: defina BLOB_READ_WRITE_TOKEN nas variáveis da Vercel.')
   const workId = Number(req.params.id)
-  const work = getWorkWithPhotos(workId)
+  const work = await getWorkWithPhotos(workId)
   if (!work) return error(res, 404, 'Trabalho não encontrado.')
   const files = Array.isArray(req.files) ? req.files : []
   if (!files.length) return error(res, 400, 'Selecione pelo menos uma foto.')
   const alt = typeof req.body?.alt === 'string' && req.body.alt.trim() ? req.body.alt.trim().slice(0, 200) : work.title
-  const createdFiles = []
+  const enviadas = []
   try {
     for (const file of files) {
       const source = sharp(file.buffer, { limitInputPixels: 40_000_000 }).rotate()
@@ -308,34 +367,42 @@ app.post('/api/admin/works/:id/photos', adminMutation, (req, res, next) => {
       const token = `${Date.now()}-${crypto.randomBytes(5).toString('hex')}`
       const fullName = `work-${workId}-${token}.webp`
       const thumbName = `work-${workId}-${token}-thumb.webp`
-      await Promise.all([
-        fs.promises.writeFile(path.join(UPLOAD_DIR, fullName), full, { flag: 'wx' }),
-        fs.promises.writeFile(path.join(UPLOAD_DIR, thumbName), thumb, { flag: 'wx' }),
-      ])
-      createdFiles.push(fullName, thumbName)
-      const position = listPhotos(workId).length
-      db.prepare('INSERT INTO photos (work_id, file, thumb, alt, position) VALUES (?, ?, ?, ?, ?)').run(workId, fullName, thumbName, alt, position)
+      const fullRef = await salvarImagem(fullName, full)
+      enviadas.push(fullRef)
+      let thumbRef
+      try {
+        thumbRef = await salvarImagem(thumbName, thumb)
+      } catch (err) {
+        await removePhotoFile(fullRef)
+        throw err
+      }
+      enviadas.push(thumbRef)
+      const position = await countPhotos(workId)
+      await createPhoto({ workId, file: fullRef, thumb: thumbRef, alt, position })
     }
   } catch (err) {
-    for (const file of createdFiles) await removePhotoFile(file)
+    for (const ref of enviadas) await removePhotoFile(ref)
     return error(res, 400, err instanceof Error ? `Falha no upload: ${err.message}` : 'Não foi possível processar essa imagem.')
   }
-  return res.status(201).json({ work: getWorkWithPhotos(workId) })
+  return res.status(201).json({ work: await getWorkWithPhotos(workId) })
 })
 
 app.delete('/api/admin/photos/:id', adminMutation, async (req, res) => {
   const id = Number(req.params.id)
-  const photo = db.prepare('SELECT * FROM photos WHERE id = ?').get(id)
+  const photo = await getPhoto(id)
   if (!photo) return error(res, 404, 'Foto não encontrada.')
   await removePhotoFile(photo.file)
   await removePhotoFile(photo.thumb)
-  db.prepare('DELETE FROM photos WHERE id = ?').run(id)
+  await deletePhoto(id)
   return res.json({ ok: true })
 })
 
-app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', immutable: true, fallthrough: false }))
-app.use('/assets', express.static(path.join(DIST, 'assets'), { maxAge: '1y', immutable: true }))
-app.use(express.static(DIST, { index: false, maxAge: '1h' }))
+// No local o Express também serve o build; na Vercel quem serve os arquivos é a CDN.
+if (!NA_VERCEL) {
+  app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', immutable: true, fallthrough: false }))
+  app.use('/assets', express.static(path.join(DIST, 'assets'), { maxAge: '1y', immutable: true }))
+  app.use(express.static(DIST, { index: false, maxAge: '1h' }))
+}
 
 app.use((err, _req, res, _next) => {
   if (err instanceof multer.MulterError) return error(res, 400, err.code === 'LIMIT_FILE_SIZE' ? 'Cada foto pode ter no máximo 12 MB.' : 'Envie no máximo 8 fotos por vez.')
@@ -343,15 +410,27 @@ app.use((err, _req, res, _next) => {
   return error(res, 500, 'Erro interno. Tente novamente.')
 })
 
-app.get('/{*splat}', (req, res) => {
-  if (req.path.startsWith('/api/')) return error(res, 404, 'Rota não encontrada.')
-  const index = path.join(DIST, 'index.html')
-  if (!fs.existsSync(index)) return error(res, 503, 'Execute npm run build antes de abrir o site pelo servidor.')
-  res.setHeader('Cache-Control', 'no-cache')
-  return res.sendFile(index)
-})
+// Em servidor quente, esquema e admin só são verificados uma vez.
+async function prepararBanco() {
+  if (globalThis.__inacioBancoPronto) return
+  await initDb()
+  await ensureAdmin()
+  globalThis.__inacioBancoPronto = true
+}
 
-ensureAdmin()
-server.listen(PORT, '127.0.0.1', () => console.log(`[api] Site e painel local em http://localhost:${PORT}`))
+if (!NA_VERCEL) {
+  app.get('/{*splat}', (req, res) => {
+    if (req.path.startsWith('/api/')) return error(res, 404, 'Rota não encontrada.')
+    const index = path.join(DIST, 'index.html')
+    if (!fs.existsSync(index)) return error(res, 503, 'Execute npm run build antes de abrir o site pelo servidor.')
+    res.setHeader('Cache-Control', 'no-cache')
+    return res.sendFile(index)
+  })
 
-export { app, server, db }
+  await prepararBanco()
+  server.listen(PORT, '127.0.0.1', () => console.log(`[api] Site e painel local em http://localhost:${PORT}`))
+} else {
+  await prepararBanco()
+}
+
+export { app, server }

@@ -1019,6 +1019,29 @@ function FormObra({ obra, onSalvo, onCancelar }: { obra: Work | null; onSalvo: (
   )
 }
 
+// Reduz a foto no navegador antes de enviar: economiza banda e cabe no limite de 4,5 MB da Vercel.
+async function reduzirFoto(arquivo: File): Promise<File> {
+  if (!arquivo.type.startsWith('image/') || arquivo.size < 350 * 1024) return arquivo
+  try {
+    const bitmap = await createImageBitmap(arquivo)
+    const escala = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height))
+    const largura = Math.max(1, Math.round(bitmap.width * escala))
+    const altura = Math.max(1, Math.round(bitmap.height * escala))
+    const canvas = document.createElement('canvas')
+    canvas.width = largura
+    canvas.height = altura
+    const contexto = canvas.getContext('2d')
+    if (!contexto) return arquivo
+    contexto.drawImage(bitmap, 0, 0, largura, altura)
+    bitmap.close?.()
+    const blob = await new Promise<Blob | null>((resolver) => canvas.toBlob(resolver, 'image/webp', 0.82))
+    if (!blob) return arquivo
+    return new File([blob], arquivo.name.replace(/\.[^.]+$/, '') + '.webp', { type: 'image/webp' })
+  } catch {
+    return arquivo
+  }
+}
+
 function PainelFotos({ obra, onMudou }: { obra: Work; onMudou: () => Promise<void> }) {
   const [enviando, setEnviando] = useState(false)
   const [erro, setErro] = useState('')
@@ -1032,13 +1055,32 @@ function PainelFotos({ obra, onMudou }: { obra: Work; onMudou: () => Promise<voi
       setErro('Selecione pelo menos uma foto.')
       return
     }
-    const corpo = new FormData()
-    for (const arquivo of arquivos) corpo.append('photos', arquivo)
-    corpo.append('alt', String(dados.get('alt') ?? '').trim() || obra.title)
     setEnviando(true)
     setErro('')
     try {
-      await api(`/api/admin/works/${obra.id}/photos`, { method: 'POST', body: corpo })
+      const alt = String(dados.get('alt') ?? '').trim() || obra.title
+      const preparadas: File[] = []
+      for (const arquivo of arquivos) preparadas.push(await reduzirFoto(arquivo))
+      // A Vercel limita o corpo da requisição a ~4,5 MB: envia em lotes seguros.
+      const lotes: File[][] = []
+      let lote: File[] = []
+      let tamanho = 0
+      for (const arquivo of preparadas) {
+        if (lote.length && (tamanho + arquivo.size > 3.5 * 1024 * 1024 || lote.length >= 8)) {
+          lotes.push(lote)
+          lote = []
+          tamanho = 0
+        }
+        lote.push(arquivo)
+        tamanho += arquivo.size
+      }
+      if (lote.length) lotes.push(lote)
+      for (const parte of lotes) {
+        const corpo = new FormData()
+        for (const arquivo of parte) corpo.append('photos', arquivo)
+        corpo.append('alt', alt)
+        await api(`/api/admin/works/${obra.id}/photos`, { method: 'POST', body: corpo })
+      }
       formulario.reset()
       await onMudou()
     } catch (falha) {

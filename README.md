@@ -16,6 +16,8 @@ npm run dev
 
 O comando sobe a API em `http://127.0.0.1:3334` e o Vite em `http://localhost:5173` (com proxy de `/api` e `/uploads`). Abra a URL do Vite.
 
+Mesmo com `TURSO_DATABASE_URL` no `server/.env`, o desenvolvimento usa o `server/data.db` local. Para apontar o dev para o Turso de propósito, defina `USAR_TURSO=1` — assim é difícil gravar dados de teste no banco de produção sem querer.
+
 ## Build e produção
 
 ```powershell

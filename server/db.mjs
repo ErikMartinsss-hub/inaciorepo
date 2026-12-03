@@ -9,7 +9,11 @@ try { process.loadEnvFile?.(join(here, '.env')) } catch { /* arquivo opcional */
 
 // Em produção usamos o Turso (libSQL na nuvem). Sem TURSO_DATABASE_URL,
 // cai no arquivo local — mesmo dialeto SQL, então o código é o mesmo.
-const url = process.env.TURSO_DATABASE_URL || pathToFileURL(join(here, 'data.db')).href
+// Em desenvolvimento o Turso só é usado com USAR_TURSO=1, para não gravar
+// dados de teste no banco de produção sem querer (os scripts de migração ligam).
+const urlTurso = process.env.TURSO_DATABASE_URL
+const usarTurso = !!urlTurso && (!!process.env.VERCEL || process.env.USAR_TURSO === '1')
+const url = usarTurso ? urlTurso : pathToFileURL(join(here, 'data.db')).href
 export const bancoRemoto = /^(libsql|wss?|https?):/i.test(url)
 // Na Vercel o disco é somente leitura: sem Turso não há banco nenhum e o
 // arquivo local nem abre. O index.mjs detecta isso e responde 503 explicativo.

@@ -23,6 +23,9 @@ const semFotos = args.has('--sem-fotos')
 
 try { process.loadEnvFile(path.join(raiz, 'server', '.env')) } catch { /* opcional */ }
 
+// db.mjs só usa o Turso em desenvolvimento com esta flag ligada.
+process.env.USAR_TURSO = '1'
+
 if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
   console.error('Defina TURSO_DATABASE_URL e TURSO_AUTH_TOKEN (variáveis de ambiente ou server/.env).')
   process.exit(1)

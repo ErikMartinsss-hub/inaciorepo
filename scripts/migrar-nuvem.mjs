@@ -4,8 +4,9 @@
 //   TURSO_DATABASE_URL=libsql://... TURSO_AUTH_TOKEN=... BLOB_READ_WRITE_TOKEN=... \
 //     node scripts/migrar-nuvem.mjs
 //
-// Use --teste para só conferir o que seria enviado e --forcar para sobrescrever
-// um banco remoto que já tenha obras cadastradas.
+// Use --teste para só conferir o que seria enviado, --forcar para sobrescrever
+// um banco remoto que já tenha obras cadastradas e --sem-fotos para migrar só
+// os dados (as fotos são enviadas depois pelo painel em produção).
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +19,7 @@ const UPLOADS = path.join(raiz, 'server', 'uploads')
 const args = new Set(process.argv.slice(2))
 const teste = args.has('--teste')
 const forcar = args.has('--forcar')
+const semFotos = args.has('--sem-fotos')
 
 try { process.loadEnvFile(path.join(raiz, 'server', '.env')) } catch { /* opcional */ }
 
@@ -52,12 +54,12 @@ if (totalRemoto > 0 && !forcar && !teste) {
 const token = process.env.BLOB_READ_WRITE_TOKEN
 const viaOidc = !token && !!process.env.BLOB_STORE_ID && !!process.env.VERCEL_OIDC_TOKEN
 const urls = new Map()
-if (photos.length && !token && !viaOidc && !teste) {
-  console.error('Há fotos para migrar: defina BLOB_READ_WRITE_TOKEN no server/.env.')
+if (photos.length && !token && !viaOidc && !teste && !semFotos) {
+  console.error('Há fotos para migrar: defina BLOB_READ_WRITE_TOKEN no server/.env ou use --sem-fotos.')
   process.exit(1)
 }
 
-if (token || viaOidc) {
+if ((token || viaOidc) && !semFotos) {
   const { put } = await import('@vercel/blob')
   for (const foto of photos) {
     for (const campo of ['file', 'thumb']) {
@@ -98,7 +100,7 @@ const inserirObras = works.map((w) => ({
   sql: 'INSERT OR REPLACE INTO works (id, title, service, description, work_date, location, published, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
   args: [w.id, w.title, w.service, w.description, w.work_date, w.location, w.published, w.created_at, w.updated_at],
 }))
-const inserirFotos = photos.map((p) => ({
+const inserirFotos = semFotos ? [] : photos.map((p) => ({
   sql: 'INSERT OR REPLACE INTO photos (id, work_id, file, thumb, alt, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
   args: [p.id, p.work_id, urls.get(p.file) ?? p.file, urls.get(p.thumb) ?? p.thumb, p.alt, p.position, p.created_at],
 }))
@@ -114,4 +116,6 @@ if (inserirMensagens.length) await db.batch(inserirMensagens)
 
 const conferir = async (tabela) => Number((await db.execute(`SELECT COUNT(*) AS n FROM ${tabela}`)).rows[0].n)
 console.log(`Remoto agora: ${await conferir('users')} usuário(s), ${await conferir('works')} obra(s), ${await conferir('photos')} foto(s), ${await conferir('messages')} mensagem(ns).`)
-console.log('Migração concluída. Confira as fotos abrindo o site publicado.')
+console.log(semFotos
+  ? 'Dados migrados. Agora envie as fotos pelo painel em produção (scripts/enviar-fotos.mjs).'
+  : 'Migração concluída. Confira as fotos abrindo o site publicado.')

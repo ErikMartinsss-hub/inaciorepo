@@ -10,7 +10,8 @@
     "build": "tsc -b && vite build",
     "preview": "node --disable-warning=ExperimentalWarning server/index.mjs",
     "start": "node --disable-warning=ExperimentalWarning server/index.mjs",
-    "migrar": "node scripts/migrar-nuvem.mjs"
+    "migrar": "node scripts/migrar-nuvem.mjs",
+    "enviar-fotos": "node scripts/enviar-fotos.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",

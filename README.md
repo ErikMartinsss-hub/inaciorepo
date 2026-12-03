@@ -27,11 +27,13 @@ npm start
 
 ## Publicação (Vercel + Turso + Blob)
 
+Site no ar: **https://inaciorepo.vercel.app** — projeto `erikmartinsss-hubs-projects/inaciorepo`.
+
 Na Vercel o disco é somente leitura e efêmero, então banco e fotos ficam fora da função:
 
 - **Banco:** [Turso](https://turso.tech) (libSQL) — `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`. Sem essas variáveis o projeto usa `server/data.db`, então o desenvolvimento local continua igual.
-- **Fotos:** Vercel Blob — `BLOB_READ_WRITE_TOKEN`. Sem o token, os uploads locais continuam caindo em `server/uploads/`.
-- **API:** o mesmo app Express roda como função em `api/[...rota].mjs`; o React é servido como estático a partir de `dist/`.
+- **Fotos:** Vercel Blob — a conexão do store com o projeto usa **OIDC** (`BLOB_STORE_ID` + `VERCEL_OIDC_TOKEN`, automáticos). O `BLOB_READ_WRITE_TOKEN` é opcional e só serve para enviar fotos de fora da Vercel; sem ele os uploads locais caem em `server/uploads/`.
+- **API:** o mesmo app Express roda como função em `api/index.mjs` (o rewrite `/api/:path*` passa o caminho original). O React é servido como estático a partir de `dist/`.
 
 ### Variáveis de ambiente (Vercel → Settings → Environment Variables)
 
@@ -40,27 +42,27 @@ Na Vercel o disco é somente leitura e efêmero, então banco e fotos ficam fora
 | `JWT_SECRET` | sim | assina a sessão do painel (string longa e aleatória) |
 | `TURSO_DATABASE_URL` | sim | URL `libsql://...` do banco |
 | `TURSO_AUTH_TOKEN` | sim | token de acesso ao Turso |
-| `BLOB_READ_WRITE_TOKEN` | sim | upload das fotos |
+| `BLOB_STORE_ID` | automática | criada ao conectar o Blob store ao projeto (OIDC) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | no primeiro deploy | cria o admin se ainda não existir |
 | `ADMIN_NAME` | não | nome exibido no painel |
 | `COOKIE_SECURE` | sim (`1`) | cookie de sessão só via HTTPS |
 
+Se a configuração estiver incompleta, `/api/health` responde com o campo `faltando` em vez de um 500 sem corpo.
+
 ### Passo a passo
 
 1. Crie o banco no Turso (`turso db create inacio-bombas`) e gere um token (`turso db tokens create inacio-bombas`).
-2. Crie um Blob store no projeto da Vercel e copie o `BLOB_READ_WRITE_TOKEN`.
-3. Cadastre as variáveis acima em Production e Preview.
-4. Migre o conteúdo atual (obras, fotos, mensagens e o usuário admin):
+2. Importe o repositório na Vercel e crie um Blob store (Storage → Create → Blob, acesso público) conectado ao projeto.
+3. Cadastre as variáveis acima em Production e Preview (o Blob já injeta `BLOB_STORE_ID`).
+4. Migre o conteúdo atual (obras, mensagens e o usuário admin) e depois as fotos:
 
    ```powershell
-   $env:TURSO_DATABASE_URL='libsql://...'
-   $env:TURSO_AUTH_TOKEN='...'
-   $env:BLOB_READ_WRITE_TOKEN='...'
-   npm run migrar
+   npm run migrar -- --sem-fotos
+   npm run enviar-fotos
    ```
 
-   Use `npm run migrar -- --teste` para só conferir. O script recusa sobrescrever um banco remoto que já tenha obras, a menos que use `--forcar`.
-5. Faça o deploy (`vercel` ou importe o repositório). Build: `npm run build`, saída `dist`, função `api/[...rota].mjs`.
+   `npm run migrar` sozinho também envia as fotos, mas exige um `BLOB_READ_WRITE_TOKEN` local. Com `--sem-fotos` + `npm run enviar-fotos` o upload é feito pelo painel publicado, que usa OIDC — funciona sem token de escrita na máquina. Use `npm run migrar -- --teste` para só conferir; o script recusa sobrescrever um banco remoto com obras, a menos que use `--forcar`.
+5. Deploy: push na `main` (integração com o GitHub) ou `vercel --prod`. Build: `npm run build`, saída `dist`, função `api/index.mjs`.
 
 A Vercel limita o corpo da requisição a ~4,5 MB. O painel reduz as fotos no navegador antes de enviar e divide em lotes de até 3,5 MB, então o limite não aparece no uso normal. O plano Hobby é para uso não comercial; site de empresa precisa do plano Pro.
 

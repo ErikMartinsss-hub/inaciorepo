@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+# Sitemap será adicionado quando o domínio de publicação for confirmado.

@@ -1,0 +1,90 @@
+# Inácio Bombas — site e painel
+
+Site institucional de manutenção, instalação e venda de bombas, com painel próprio para publicar obras e receber pedidos de contato.
+
+- **Front-end:** React + TypeScript + Vite (`src/`)
+- **Servidor:** Express + SQLite (`server/`) — serve o build e a API na mesma porta
+- **Abertura:** vídeo local `public/video-background.mp4` (1920×1080, 3,9 s) com posição controlada pela rolagem; poster extraído do próprio vídeo
+- **Identidade:** logo e ícone fornecidos pelo cliente (`public/marca-icone.webp`, `public/og.jpg`)
+
+## Rodar localmente
+
+```powershell
+npm install
+npm run dev
+```
+
+O comando sobe a API em `http://127.0.0.1:3334` e o Vite em `http://localhost:5173` (com proxy de `/api` e `/uploads`). Abra a URL do Vite.
+
+## Build e produção
+
+```powershell
+npm run build
+npm start
+```
+
+`npm start` sobe o servidor em `http://127.0.0.1:3334`, servindo `dist/` e a API. O build precisa existir antes de abrir o site por essa porta.
+
+## Painel
+
+- URL: `/login`
+- Usuário inicial: `server/CREDENCIAIS-ADMIN.txt` (gerado no primeiro start; não versionar)
+- Senha e segredo JWT ficam em `server/.env` (também fora do Git)
+
+No painel é possível:
+
+- cadastrar, editar, publicar/despublicar e excluir obras;
+- enviar até 8 fotos por vez (o servidor converte para WebP, gera miniatura e remove o original);
+- acompanhar mensagens do formulário e marcar como lida/respondida, com atalho para o WhatsApp.
+
+A seção **Obras recentes** mostra apenas obras **publicadas e com pelo menos uma foto**. Quando não há nenhuma, a seção passa a exibir uma **galeria com todas as fotos enviadas pelo painel**, mesmo de obras ainda não publicadas (`GET /api/gallery`). Sem nenhuma foto enviada, mostra o convite para pedir referências no WhatsApp. Atenção: toda foto enviada no painel fica pública nessa galeria; para tirar uma foto do site, exclua a foto no painel.
+
+## Contato
+
+O formulário grava a mensagem no SQLite (`messages`). Não há envio de e-mail: o acompanhamento é feito pelo painel. Campos: nome, WhatsApp com DDD, bairro/cidade, assunto e detalhes. Há limite de 6 envios por 10 minutos por IP e campo-armadilha contra robôs.
+
+## Responsivo
+
+- O menu vira hambúrguer até 1000 px, com rolagem interna em telas baixas (paisagem) e fecha por Esc, clique fora ou ao navegar; com o menu aberto a rolagem do fundo fica travada.
+- A galeria ocupa a tela no celular e mantém navegação e miniaturas visíveis também em paisagem; o zoom por toque continua funcionando.
+- Campos de formulário usam 16 px no celular para evitar o zoom automático do iOS.
+- Grade de fotos: 3 colunas no desktop, 2 no tablet e 1 abaixo de 430 px.
+- O rodapé reserva espaço para o botão flutuante do WhatsApp não cobrir os links.
+
+## Conteúdo confirmado
+
+- Marca: Inácio Bombas
+- Serviços: manutenção, instalação e venda de bombas; projetos/pressurização; plantão; peças e garantia
+- Público: residencial, comercial e industrial
+- Segmentos: shoppings, hospitais, clubes/academias, condomínios de alto padrão, indústrias/galpões/fábricas
+- WhatsApp/telefone: (21) 99025-7367
+- Base: São João de Meriti — RJ
+
+## Pendências de conteúdo (confirmar com o cliente)
+
+- e-mail público (não usar formulário por e-mail até existir endereço);
+- lista exata de bairros/cidades atendidos e eventuais taxas de deslocamento;
+- termos de garantia (peças e mão de obra) e abrangência do plantão;
+- fotos reais das obras (as atuais em rascunho são testes);
+- domínio de publicação — depois dele, atualizar `og:image` para URL absoluta e criar `sitemap.xml`/`canonical`.
+
+Nenhuma imagem foi gerada por IA. As fotos de obra devem ser enviadas pelo painel.
+
+## Segurança e deploy
+
+- `server/.env`, `server/data.db*`, `server/uploads/*` e `server/CREDENCIAIS-ADMIN.txt` estão no `.gitignore`.
+- Troque a senha inicial depois do primeiro acesso e apague `CREDENCIAIS-ADMIN.txt`.
+- Em produção com HTTPS, defina `COOKIE_SECURE=1`.
+- Faça backup de `server/data.db` e de `server/uploads/`.
+- Para publicação, veja as instruções da skill de publicação; este projeto ainda não tem domínio definido.
+
+## Estrutura
+
+```
+site/
+  src/            App.tsx, estilos e entrada do React
+  server/         API Express, banco SQLite e uploads
+  public/         vídeo, poster, logo, ícones e robots.txt
+  scripts/        utilitários de marca
+  dist/           build gerado (não versionar)
+```

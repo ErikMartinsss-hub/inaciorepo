@@ -74,10 +74,17 @@ function writeEnvValues(values) {
 }
 
 let jwtSecret = process.env.JWT_SECRET || readEnvValue('JWT_SECRET')
+// Na Vercel, configuração incompleta não derruba o processo: guardamos o que
+// falta e respondemos 503 explicativo (ver /api/health).
+const configFaltando = []
 if (!jwtSecret) {
-  if (NA_VERCEL) throw new Error('Defina JWT_SECRET nas variáveis de ambiente da Vercel.')
-  jwtSecret = crypto.randomBytes(48).toString('hex')
-  writeEnvValues({ JWT_SECRET: jwtSecret })
+  if (NA_VERCEL) {
+    configFaltando.push('JWT_SECRET')
+    jwtSecret = crypto.randomBytes(48).toString('hex')
+  } else {
+    jwtSecret = crypto.randomBytes(48).toString('hex')
+    writeEnvValues({ JWT_SECRET: jwtSecret })
+  }
 }
 
 const adminEmail = (process.env.ADMIN_EMAIL || readEnvValue('ADMIN_EMAIL') || 'admin@inaciobombas.local').toLowerCase()
@@ -87,7 +94,7 @@ let adminPassword = process.env.ADMIN_PASSWORD || readEnvValue('ADMIN_PASSWORD')
 const app = express()
 const server = createServer(app)
 if (NA_VERCEL) app.set('trust proxy', 1)
-if (NA_VERCEL && !bancoRemoto) throw new Error('Defina TURSO_DATABASE_URL e TURSO_AUTH_TOKEN nas variáveis de ambiente da Vercel.')
+if (NA_VERCEL && !bancoRemoto) configFaltando.push('TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN')
 
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Muitas tentativas. Aguarde 15 minutos.' } })
 const contactLimiter = rateLimit({ windowMs: 10 * 60 * 1000, limit: 6, standardHeaders: true, legacyHeaders: false, message: { error: 'Muitas mensagens em sequência. Aguarde alguns minutos ou chame no WhatsApp.' } })
@@ -110,6 +117,16 @@ app.use((req, res, next) => {
 function error(res, status, message) {
   return res.status(status).json({ error: message })
 }
+
+// Configuração incompleta: responde 503 com o motivo em vez de 500 sem corpo.
+// /api/health fica livre para diagnóstico.
+app.use((req, res, next) => {
+  if (req.path === '/api/health') return next()
+  if (globalThis.__inacioBancoErro) {
+    return error(res, 503, `Servidor sem configuração completa (${globalThis.__inacioBancoErro}). Veja /api/health.`)
+  }
+  return next()
+})
 
 async function getSessionUser(req) {
   const token = req.cookies?.[SESSION_COOKIE]
@@ -248,7 +265,12 @@ const workFields = (body) => ({
   published: body?.published === true,
 })
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, database: bancoRemoto ? 'turso' : 'sqlite' }))
+app.get('/api/health', (_req, res) => res.json({
+  ok: !globalThis.__inacioBancoErro,
+  database: bancoRemoto ? 'turso' : 'sqlite',
+  blob: USA_BLOB,
+  faltando: globalThis.__inacioBancoErro ?? null,
+}))
 app.get('/api/works', async (_req, res) => res.json({ works: (await listWorks({ publishedOnly: true })).filter((work) => work.photos.length > 0) }))
 // Galeria pública: todas as fotos enviadas pelo admin, mesmo de obras não publicadas.
 app.get('/api/gallery', async (_req, res) => res.json({ photos: await listGalleryPhotos() }))
@@ -416,9 +438,19 @@ app.use((err, _req, res, _next) => {
 // Em servidor quente, esquema e admin só são verificados uma vez.
 async function prepararBanco() {
   if (globalThis.__inacioBancoPronto) return
-  await initDb()
-  await ensureAdmin()
-  globalThis.__inacioBancoPronto = true
+  if (configFaltando.length) {
+    globalThis.__inacioBancoErro = `faltando: ${configFaltando.join(', ')}`
+    console.warn(`[api] ${globalThis.__inacioBancoErro}`)
+    return
+  }
+  try {
+    await initDb()
+    await ensureAdmin()
+    globalThis.__inacioBancoPronto = true
+  } catch (err) {
+    globalThis.__inacioBancoErro = err instanceof Error ? err.message : 'falha ao preparar o banco'
+    console.error('[api] falha ao preparar o banco:', err)
+  }
 }
 
 if (!NA_VERCEL) {

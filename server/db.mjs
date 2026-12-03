@@ -3,6 +3,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
+// Carrega o .env antes de escolher o banco: import estático roda antes do
+// corpo do index.mjs, então o loadEnvFile de lá chegaria tarde demais.
+try { process.loadEnvFile?.(join(here, '.env')) } catch { /* arquivo opcional */ }
+
 // Em produção usamos o Turso (libSQL na nuvem). Sem TURSO_DATABASE_URL,
 // cai no arquivo local — mesmo dialeto SQL, então o código é o mesmo.
 const url = process.env.TURSO_DATABASE_URL || pathToFileURL(join(here, 'data.db')).href
